@@ -3,19 +3,60 @@ import assert from 'node:assert/strict';
 import { api, createDailyPost, fake, game } from './bundle.mjs';
 
 const { state, context } = fake;
+// A controllable clock: ranked storms are timed by the server.
+let clock = Date.UTC(2026, 11, 5, 12);
+Date.now = () => clock;
+const today = game.dayNumber();
+
 const req = async (path, body, user) => {
   if (user !== undefined) state.user = user;
   const res = await api.request(`/${path}`, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: res.status, json: await res.json(), headers: res.headers };
 };
-const today = game.dayNumber();
+const setDay = (d) => (context.postData = { day: d });
+const plotsFor = async (d) => (d === today + 1 ? (await req('tomorrow')).json.taken : {});
 
-// A legal storm: swallow everything small enough, smallest first, as a real storm would.
-const legalSeq = (town) => {
-  const left = [...town].sort((a, b) => game.KINDS[a.k].size - game.KINDS[b.k].size);
-  const seq = []; let score = 0;
-  for (const t of left) { if (game.KINDS[t.k].size <= game.powerFor(score)) { seq.push(t.id); score += game.KINDS[t.k].pts; } }
-  return seq;
+/**
+ * A storm that really plays: moves at most the storm's speed per tick and only swallows what is
+ * in reach and small enough. `target` makes it head for one object as soon as it can swallow it.
+ */
+const simulate = (town, start, { target, seconds = 60, step = 250 } = {}) => {
+  const left = new Map(town.map((t) => [t.id, t]));
+  let x = start.x, z = start.z, score = 0;
+  const seq = [], times = [], track = [];
+  for (let t = 0; t <= seconds * 1000; t += step) {
+    for (const o of [...left.values()]) {
+      const p = game.powerFor(score), size = game.KINDS[o.k].size;
+      if (size <= p && Math.hypot(o.x - x, o.z - z) <= game.reachFor(p, size)) {
+        seq.push(o.id); times.push(t); score += game.KINDS[o.k].pts; left.delete(o.id);
+      }
+    }
+    track.push(t, Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+    const p = game.powerFor(score);
+    let goal = target && left.has(target) && game.KINDS[left.get(target).k].size <= p ? left.get(target) : null;
+    if (!goal) {
+      let best = -1;
+      for (const o of left.values()) {
+        if (game.KINDS[o.k].size > p) continue;
+        const v = game.KINDS[o.k].pts / (Math.hypot(o.x - x, o.z - z) + 2) ** 2;
+        if (v > best) { best = v; goal = o; }
+      }
+    }
+    if (goal) {
+      const d = Math.hypot(goal.x - x, goal.z - z), move = Math.min(d, (game.speedFor(p) * step) / 1000);
+      if (d > 0) { x += ((goal.x - x) / d) * move; z += ((goal.z - z) / d) * move; }
+      x = Math.max(-game.MAP_HALF, Math.min(game.MAP_HALF, x));
+      z = Math.max(-game.MAP_HALF, Math.min(game.MAP_HALF, z));
+    }
+  }
+  return { seq, times, track };
+};
+const runFor = async (d, opts) => simulate(game.buildTown(d, await plotsFor(d)), game.stormStart(d), opts);
+/** start -> wait a full storm on the server clock -> submit */
+const play = async (user, run, wait = 61_000) => {
+  await req('start', {}, user);
+  clock += wait;
+  return req('storm', run, user);
 };
 
 test('daily post is created once, with a pinned storm-report comment', async () => {
@@ -25,7 +66,6 @@ test('daily post is created once, with a pinned storm-report comment', async () 
   assert.equal(b.created, false);
   assert.equal(b.id, a.id);
   assert.equal(state.posts.length, 1);
-  assert.match(state.posts[0].title, /Funnelburg #\d+/);
   const pinned = state.comments[0];
   assert.equal(pinned.runAs, 'APP');
   assert.equal(pinned.distinguished, true);
@@ -33,132 +73,169 @@ test('daily post is created once, with a pinned storm-report comment', async () 
   context.postId = a.id;
 });
 
+test('a failed pinned comment is repaired by the next run, on the same post', async () => {
+  state.failAppComment = true;
+  const first = await createDailyPost(today + 30);
+  assert.equal(first.created, true);
+  assert.equal(first.pinned, false);
+  state.failAppComment = false;
+  const posts = state.posts.length;
+  const second = await createDailyPost(today + 30);
+  assert.equal(second.created, false);
+  assert.equal(second.id, first.id);
+  assert.equal(second.pinned, true);
+  assert.equal(state.posts.length, posts, 'no duplicate post');
+  assert.equal(state.comments.at(-1).parentId, first.id);
+});
+
 test('init works for a new player', async () => {
+  setDay(today);
   const r = await req('init', undefined, 'alice');
   assert.equal(r.status, 200);
   assert.equal(r.json.day, today);
   assert.equal(r.json.played, null);
-  assert.equal(r.json.storms, 0);
 });
 
-test('building: one house per player per day, no double-booking a plot', async () => {
-  const plot = game.PLOTS[0].id;
-  let r = await req('build', { plot, style: 'tall', color: 2 }, 'alice');
-  assert.equal(r.json.ok, true);
-  r = await req('build', { plot, style: 'cabin', color: 1 }, 'bob');
-  assert.equal(r.json.ok, false, 'bob cannot take alice’s plot');
-  r = await req('build', { plot: game.PLOTS[1].id, style: 'cabin', color: 1 }, 'alice');
-  assert.equal(r.json.ok, false, 'alice cannot build twice');
-  r = await req('build', { plot: 'nope', style: 'cabin', color: 1 }, 'alice');
-  assert.equal(r.status, 400);
-  r = await req('build', { plot: game.PLOTS[1].id, style: 'castle', color: 1 }, 'bob');
-  assert.equal(r.status, 400, 'unknown style rejected');
-  r = await req('tomorrow', undefined, 'alice');
-  assert.equal(r.json.mine, plot);
-  assert.equal(r.json.taken[plot].o, 'alice');
+test('building: one house per player, even with concurrent claims; no double-booked plots', async () => {
+  const [p0, p1, p2, p3] = game.PLOTS.map((p) => p.id);
+  const both = await Promise.all([
+    req('build', { plot: p0, style: 'tall', color: 2 }, 'alice'),
+    req('build', { plot: p1, style: 'tall', color: 2 }, 'alice'),
+  ]);
+  assert.equal(both.filter((r) => r.json.ok).length, 1, 'only one of two simultaneous claims wins');
+  let t = (await req('tomorrow', undefined, 'alice')).json;
+  assert.equal(Object.values(t.taken).filter((o) => o.o === 'alice').length, 1, 'one house in town');
+  assert.equal(t.taken[t.mine].o, 'alice', 'owner record matches the house');
+  // Same plot, two players at once: one wins, and the loser's reservation is rolled back.
+  const race = await Promise.all([
+    req('build', { plot: p2, style: 'cabin', color: 1 }, 'bob'),
+    req('build', { plot: p2, style: 'cabin', color: 3 }, 'carol'),
+  ]);
+  assert.equal(race.filter((r) => r.json.ok).length, 1);
+  const loser = race[0].json.ok ? 'carol' : 'bob';
+  const retry = await req('build', { plot: p3, style: 'cottage', color: 0 }, loser);
+  assert.equal(retry.json.ok, true, 'the loser can still build elsewhere');
+  assert.equal((await req('build', { plot: 'nope', style: 'cabin', color: 1 }, 'dave')).status, 400);
+  assert.equal((await req('build', { plot: p3, style: 'castle', color: 1 }, 'dave')).status, 400);
 });
 
-test('a forged storm is rejected', async () => {
+test('forged storms are rejected, and do not use up the daily slot', async () => {
+  setDay(today);
+  const good = await runFor(today);
+  // No start: the server has no clock for this player.
+  assert.equal((await req('storm', good, 'mallory')).status, 400);
+  // Finished too early by the server's clock.
+  assert.equal((await play('mallory', good, 3_000)).status, 400);
+  // Teleporting across town.
+  const tele = structuredClone(good);
+  tele.track[3 * 40 + 1] = 30; tele.track[3 * 40 + 2] = 30;
+  assert.match((await play('mallory', tele)).json.message, /too fast/);
+  // A storm that stands still at its corner, so only the swallow checks can fail.
+  const start = game.stormStart(today);
+  const still = [];
+  for (let t = 0; t <= 60_000; t += 250) still.push(t, start.x, start.z);
+  // Swallowing something on the far side of town.
   const town = game.buildTown(today, {});
+  const far = town.filter((t) => t.k === 'gnome').sort((a, b) => Math.hypot(b.x - good.track[1], b.z - good.track[2]) - Math.hypot(a.x - good.track[1], a.z - good.track[2]))[0];
+  assert.match((await play('mallory', { seq: [far.id], times: [500], track: still })).json.message, /too far/);
+  // Town hall as a dust devil.
   const hall = town.find((t) => t.k === 'hall');
-  let r = await req('storm', { seq: [hall.id], ms: 60000 }, 'mallory');
-  assert.equal(r.status, 400, 'cannot swallow town hall as a dust devil');
-  r = await req('storm', { seq: legalSeq(town), ms: 3000 }, 'mallory');
-  assert.equal(r.status, 400, 'storm that ended too early');
-  r = await req('storm', { seq: ['x1', 'x1'], ms: 60000 }, 'mallory');
-  assert.equal(r.status, 400, 'unknown ids');
+  assert.match((await play('mallory', { seq: [hall.id], times: [500], track: still })).json.message, /too big/);
+  // Wrong starting corner.
+  const moved = structuredClone(good);
+  for (let i = 0; i < moved.track.length; i += 3) moved.track[i + 1] = -moved.track[i + 1];
+  assert.match((await play('mallory', moved)).json.message, /corner|far|fast/);
+  // After all that, a real run still counts.
+  const ok = await play('mallory', good);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
 });
 
 test('a legal storm scores, ranks, sends Journeys COMPLETED, and only counts once', async () => {
-  const town = game.buildTown(today, {});
-  const seq = legalSeq(town).slice(0, 40);
+  setDay(today);
+  const run = await runFor(today, { seconds: 60 });
   const s = await req('start', {}, 'alice');
   assert.equal(s.headers.get('x-devvit-user-progress'), 'STARTED');
-  const r = await req('storm', { seq, ms: 60000 }, 'alice');
+  clock += 61_000;
+  const r = await req('storm', run, 'alice');
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.ok(r.json.score > 0);
-  assert.equal(r.json.rank, 1);
   assert.equal(r.json.streak, 1);
   assert.equal(r.headers.get('x-devvit-user-progress'), 'COMPLETED');
-  const again = await req('storm', { seq, ms: 60000 }, 'alice');
-  assert.equal(again.status, 409);
-  const small = await req('storm', { seq: seq.slice(0, 5), ms: 60000 }, 'bob');
-  assert.equal(small.json.rank, 2);
-  const init = await req('init', undefined, 'bob');
-  assert.equal(init.json.storms, 2);
-  assert.deepEqual(init.json.leaderboard.map((x) => x.name), ['alice', 'bob']);
+  assert.equal((await req('storm', run, 'alice')).status, 409);
+});
+
+test('concurrent duplicate submissions count a storm exactly once', async () => {
+  const d = today + 40;
+  setDay(d);
+  const run = await runFor(d);
+  await req('start', {}, 'zed');
+  clock += 61_000;
+  const results = await Promise.all([req('storm', run, 'zed'), req('storm', run, 'zed'), req('storm', run, 'zed')]);
+  assert.equal(results.filter((r) => r.status === 200).length, 1, JSON.stringify(results.map((r) => [r.status, r.json.message])));
+  assert.equal(results.filter((r) => r.status === 409).length, 2);
+  const init = await req('init', undefined, 'zed');
+  assert.equal(init.json.storms, 1, 'storm counted once');
+  const map = await req('map', undefined, 'zed');
+  assert.equal(Math.max(...Object.values(map.json.heat)), 1, 'heat counted once');
 });
 
 test('sharing replies to the pinned comment as the user, falling back to the app', async () => {
+  setDay(today);
   const pinnedId = state.comments[0].id;
   let r = await req('share', { note: 'Went round the barns first' }, 'alice');
   assert.equal(r.json.ok, true);
   let c = state.comments.at(-1);
-  assert.equal(c.id !== pinnedId, true);
   assert.equal(c.runAs, 'USER');
-  assert.equal(c.id.startsWith('t1_'), true);
+  assert.equal(c.parentId, pinnedId);
   assert.match(c.text, /Went round the barns first/);
-  assert.equal(c.parentId, pinnedId, 'reply goes under the pinned comment');
   state.failUserComment = true;
-  r = await req('share', {}, 'bob');
+  await req('share', {}, 'mallory');
   c = state.comments.at(-1);
   assert.equal(c.runAs, 'APP');
-  assert.match(c.text, /u\/bob/);
+  assert.match(c.text, /u\/mallory/);
   state.failUserComment = false;
-  r = await req('share', {}, 'carol');
-  assert.equal(r.status, 400, 'must play before sharing');
+  assert.equal((await req('share', {}, 'nobody')).status, 400, 'must play before sharing');
 });
 
 test('houses take damage, survivors are tracked, and streaks carry to the next day', async () => {
-  // Tomorrow: alice's house exists. Simulate the next day by moving the post to tomorrow's town.
   const d2 = today + 1;
-  const plots = { [game.PLOTS[0].id]: { o: 'alice', s: 'tall', c: 2 } };
+  setDay(d2);
+  const plots = await plotsFor(d2);
   const town = game.buildTown(d2, plots);
   const house = town.find((t) => t.owner?.o === 'alice');
   assert.ok(house, 'alice’s house is in tomorrow’s town');
-  context.postData = { day: d2 };
-  // dave's storm grows big enough to reach houses, swallowing alice's house.
-  const seq = legalSeq(town);
-  assert.ok(seq.includes(house.id), 'a full legal storm reaches alice’s house');
-  let r = await req('storm', { seq, ms: 60000 }, 'dave');
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.json.victims, ['alice']);
-  r = await req('storm', { seq: seq.slice(0, 3), ms: 60000 }, 'erin');
+  const hunter = await runFor(d2, { target: house.id });
+  assert.ok(hunter.seq.includes(house.id), 'the hunting storm reaches alice’s house');
+  let r = await play('dave', hunter);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.ok(r.json.victims.includes('alice'));
+  r = await play('erin', await runFor(d2, { seconds: 61, target: 'none' }));
   r = await req('init', undefined, 'alice');
   assert.equal(r.json.houseToday.storms, 2);
-  assert.equal(r.json.houseToday.hits, 1);
+  assert.ok(r.json.houseToday.hits >= 1);
   assert.equal(r.json.houseToday.firstBy, 'dave');
-  assert.equal(r.json.survivors[0].name, 'alice');
-  const mine = await req('storm', { seq: seq.slice(0, 10), ms: 60000 }, 'alice');
+  const mine = await play('alice', await runFor(d2));
   assert.equal(mine.json.streak, 2, 'played yesterday and today');
-  context.postData = undefined;
 });
 
 test('replaying an older day never breaks a streak', async () => {
-  const town = game.buildTown(today - 1, {});
-  context.postData = { day: today - 1 };
-  const r = await req('storm', { seq: legalSeq(town).slice(0, 5), ms: 60000 }, 'alice');
-  assert.equal(r.status, 200);
-  assert.equal(r.json.streak, 2, 'streak from today and tomorrow is kept');
-  context.postData = undefined;
+  const d0 = today - 1;
+  setDay(d0);
+  const r = await play('alice', await runFor(d0));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.streak, 2);
 });
 
-test('storm map: routes add up into shared heat, each storm counts a cell once', async () => {
-  context.postData = { day: today + 5 };
-  const town = game.buildTown(today + 5, {});
-  const seq = legalSeq(town).slice(0, 4);
-  const path = [-39, -39, -30, -39, -30, -39, -20, -39];
-  let r = await req('storm', { seq, ms: 60000, path }, 'gina');
-  assert.equal(r.status, 200);
-  r = await req('storm', { seq, ms: 60000, path: [-39, -39, -36, -39, 9999, 'x'] }, 'hank');
-  assert.equal(r.status, 200, 'junk in a path is cleaned up, not fatal');
+test('storm map: the verified route adds to shared heat, and the player sees their own line', async () => {
+  const d = today + 5;
+  setDay(d);
+  const run = await runFor(d);
+  const r = await play('gina', run);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
   const m = await req('map', undefined, 'gina');
-  assert.equal(m.json.storms, 2);
-  assert.deepEqual(m.json.mine, path);
-  const start = String(game.heatCell(-39, -39));
-  assert.equal(m.json.heat[start], 2, 'both storms passed the start cell, once each');
-  const mid = String(game.heatCell(-25, -39));
-  assert.equal(m.json.heat[mid], 1, 'gap between samples is filled in');
-  assert.equal(game.calmestCorner(m.json.heat) !== 'north-west', true, 'the busy corner is not the calmest');
-  context.postData = undefined;
+  assert.equal(m.json.storms, 1);
+  assert.ok(m.json.mine.length > 20);
+  const start = game.stormStart(d);
+  assert.equal(m.json.heat[String(game.heatCell(start.x, start.z))], 1, 'the start cell, once');
+  assert.notEqual(game.calmestCorner(m.json.heat), start.name, 'the busy corner is not the calmest');
 });

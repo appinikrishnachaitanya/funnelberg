@@ -7,9 +7,10 @@ import {
   STORM_SECONDS,
   WALL_COLORS,
   buildTown,
+  stormStart,
+  verifyStorm,
   pathCells,
   dayNumber,
-  scoreStorm,
 } from '../../shared/game';
 import type {
   BuildRequest,
@@ -25,6 +26,9 @@ import type {
 import {
   addToHeat,
   claimPlot,
+  claimStormSlot,
+  getStormStart,
+  markStormStart,
   getHeat,
   getPath,
   getDayForPost,
@@ -99,6 +103,12 @@ api.get('/init', async (c) => {
 });
 
 api.post('/start', async (c) => {
+  const name = await username();
+  if (name) {
+    const day = await postDay();
+    // Only the first ranked storm of the day is timed; restarting cannot reset the clock forward.
+    if (!(await getPlayed(day, name))) await markStormStart(day, name, Date.now());
+  }
   progress(c, 'STARTED');
   return c.json({ type: 'start', ok: true });
 });
@@ -109,30 +119,28 @@ api.post('/storm', async (c) => {
   const day = await postDay();
   if (await getPlayed(day, name)) return fail(c, 'You already stormed this town today. Practice runs are unlimited.', 409);
 
-  const body = await c.req.json<StormRequest>();
-  if (!Array.isArray(body.seq) || body.seq.length > 2000 || typeof body.ms !== 'number') return fail(c, 'Bad storm data.');
-  if (body.ms < STORM_SECONDS * 1000 * 0.9) return fail(c, 'That storm ended too early.');
+  const body = await c.req.json<StormRequest>().catch(() => null);
+  if (!body || !Array.isArray(body.seq) || !Array.isArray(body.times) || !Array.isArray(body.track)) return fail(c, 'Bad storm data.');
 
+  // Timing comes from the server's clock, never the client's.
+  const started = await getStormStart(day, name);
+  if (!started) return fail(c, 'Start a ranked storm before submitting one.');
+  const elapsed = Date.now() - started;
+  if (elapsed < STORM_SECONDS * 1000 * 0.9) return fail(c, 'That storm ended too early.');
+  if (elapsed > 15 * 60_000) return fail(c, 'That storm took too long. Start a new one.');
+
+  // Replay the run: start corner, speed limits, reach and growth for every swallow.
   const town = buildTown(day, await getPlots(day));
-  const scored = scoreStorm(town, body.seq);
-  if (!scored) return fail(c, 'That storm could not be verified.');
+  const v = verifyStorm(town, stormStart(day), { seq: body.seq.map(String), times: body.times.map(Number), track: body.track.map(Number) });
+  if (!v.ok) return fail(c, `That storm could not be verified (${v.reason}).`);
 
-  const flattened = town.filter((t) => t.plot && t.owner && scored.swallowed.has(t.id));
+  // Claim the day's single ranked slot atomically before touching any shared totals.
+  if (!(await claimStormSlot(day, name))) return fail(c, 'You already stormed this town today. Practice runs are unlimited.', 409);
+
+  const flattened = town.filter((t) => t.plot && t.owner && v.swallowed.has(t.id));
   const victims = [...new Set(flattened.map((t) => t.owner!.o).filter((o) => o !== name))];
-  const result = await recordStorm(
-    day,
-    name,
-    scored.score,
-    scored.pct,
-    scored.tier,
-    flattened.map((t) => t.plot!),
-    victims.slice(0, 50)
-  );
-  // Storm map: a cosmetic record of the route, so it is cleaned up rather than verified.
-  if (Array.isArray(body.path)) {
-    const path = body.path.slice(0, 600).map((n) => Math.max(-60, Math.min(60, Math.round(Number(n) || 0))));
-    await addToHeat(day, name, pathCells(path), path);
-  }
+  const result = await recordStorm(day, name, v.score, v.pct, v.tier, flattened.map((t) => t.plot!), victims.slice(0, 50));
+  await addToHeat(day, name, pathCells(v.route), v.route);
   progress(c, 'COMPLETED');
   return c.json<StormResult>(result);
 });

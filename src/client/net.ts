@@ -1,5 +1,5 @@
-import type { BuildRequest, BuildResponse, InitResponse, MapResponse, ShareResponse, StormResult, TomorrowResponse } from '../shared/api';
-import { buildTown, dayNumber, pathCells, rng, scoreStorm, stormStart, type PlotOwner } from '../shared/game';
+import type { BuildRequest, BuildResponse, InitResponse, MapResponse, ShareResponse, StormRequest, StormResult, TomorrowResponse } from '../shared/api';
+import { buildTown, dayNumber, pathCells, rng, scoreStorm, stormStart, verifyStorm, type PlotOwner } from '../shared/game';
 
 /** `?mock` runs the game against an in-browser fake server, for local testing outside Reddit. */
 const MOCK = typeof location !== 'undefined' && new URLSearchParams(location.search).has('mock');
@@ -22,7 +22,7 @@ const call = async <T>(path: string, body?: unknown): Promise<T> => {
 export const api = {
   init: () => call<InitResponse>('init'),
   start: () => call<{ ok: boolean }>('start', {}),
-  storm: (seq: string[], ms: number, path: number[]) => call<StormResult>('storm', { seq, ms, path }),
+  storm: (run: StormRequest) => call<StormResult>('storm', run),
   map: () => call<MapResponse>('map'),
   tomorrow: () => call<TomorrowResponse>('tomorrow'),
   build: (req: BuildRequest) => call<BuildResponse>('build', req),
@@ -81,9 +81,12 @@ const mock = async <T>(path: string, body?: unknown): Promise<T> => {
     } satisfies InitResponse);
   if (path === 'start') return out({ ok: true });
   if (path === 'storm') {
-    const { seq, path } = body as { seq: string[]; path: number[] };
-    mockPath = path;
-    for (const cell of pathCells(path)) mockHeat[cell] = (mockHeat[cell] ?? 0) + 1;
+    const run = body as StormRequest;
+    const v = verifyStorm(buildTown(mockDay, mockPlots[mockDay]!), stormStart(mockDay), run);
+    if (!v.ok) throw new ApiError(`That storm could not be verified (${v.reason}).`);
+    mockPath = v.route;
+    for (const cell of pathCells(v.route)) mockHeat[cell] = (mockHeat[cell] ?? 0) + 1;
+    const seq = run.seq;
     const town = buildTown(mockDay, mockPlots[mockDay]!);
     const s = scoreStorm(town, seq);
     if (!s) throw new ApiError('That storm could not be verified.');

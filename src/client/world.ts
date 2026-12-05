@@ -10,7 +10,9 @@ import {
   WALL_COLORS,
   HEAT_N,
   heatCenter,
+  TRACK_MS,
   powerFor,
+  reachFor,
   radiusFor,
   speedFor,
   tierFor,
@@ -27,7 +29,8 @@ export type StormHandlers = {
   start: Corner;
   onSwallow: (t: Thing, newTier: string | null) => void;
   onTick: (s: StormTick) => void;
-  onEnd: (seq: string[], ms: number, path: number[]) => void;
+  /** track: flattened [t, x, z] samples; times: ms since start for each swallow (verified by the server). */
+  onEnd: (seq: string[], ms: number, track: number[], times: number[]) => void;
 };
 
 type Entry = {
@@ -416,7 +419,7 @@ export const createWorld = (host: HTMLElement) => {
   let mode: Mode = 'demo';
   const P = new THREE.Vector3(-12, 0, -8);
   const tgt = new THREE.Vector3();
-  let path: number[] = [], lastSample = 0;
+  let track: number[] = [], times: number[] = [], lastSample = 0;
   let power = 2.6, score = 0, seq: string[] = [], t0 = 0, shake = 0, handlers: StormHandlers | null = null, ended = false;
   const camPos = new THREE.Vector3(0, 20, 30);
   const camLook = new THREE.Vector3();
@@ -547,7 +550,9 @@ export const createWorld = (host: HTMLElement) => {
     if (mode === 'storm' && !ended && elapsed >= STORM_SECONDS) {
       ended = true;
       mode = 'idle';
-      handlers?.onEnd(seq, now - t0, path);
+      // Close the route at the final moment so every swallow falls inside it.
+      track.push(Math.round(Math.max(0, now - t0)), Math.round(P.x * 10) / 10, Math.round(P.z * 10) / 10);
+      handlers?.onEnd(seq, now - t0, track, times);
     }
     if (mode === 'storm' && joyMode && steering && joyDir.lengthSq() > 0) {
       tgt.copy(P).addScaledVector(joyDir, 6);
@@ -605,14 +610,14 @@ export const createWorld = (host: HTMLElement) => {
       const dx = o.position.x - P.x, dz = o.position.z - P.z;
       const dist = Math.hypot(dx, dz);
       const fits = size <= power + 1e-9;
-      if (dist < (fits ? R * (power < 2 ? 1.75 : 1.2) : R * 1.15) + size * 0.3) {
+      if (dist < (fits ? reachFor(power, size) : R * 1.15 + size * 0.3)) {
         if (fits) {
           e.state = 'fly';
           e.a = Math.atan2(dz, dx);
           e.y = 0;
           const before = tierFor(power).name;
           score += KINDS[e.t.k].pts;
-          if (mode === 'storm') { seq.push(e.t.id); power = powerFor(score); }
+          if (mode === 'storm') { seq.push(e.t.id); times.push(Math.round(Math.max(0, now - t0))); power = powerFor(score); }
           else power = Math.min(5.2, power + KINDS[e.t.k].pts * 0.0006);
           shake = Math.min(0.7, shake + size * 0.12);
           if (size >= 1.3) burst(o.position.x, o.position.z, Math.round(4 + size * 3));
@@ -637,9 +642,9 @@ export const createWorld = (host: HTMLElement) => {
     const showT = !topDown();
     if (scene.fog instanceof THREE.Fog) scene.fog.far = topDown() ? 600 : 130;
     heatPlane.visible = mode === 'map';
-    if (mode === 'storm' && !ended && now - lastSample > 500) {
+    if (mode === 'storm' && !ended && now - lastSample >= TRACK_MS) {
       lastSample = now;
-      path.push(Math.round(P.x), Math.round(P.z));
+      track.push(Math.round(Math.max(0, now - t0)), Math.round(P.x * 10) / 10, Math.round(P.z * 10) / 10);
     }
     funnel.visible = cloud.visible = footprint.visible = showT;
     for (const sh of shells) sh.m.visible = showT;
@@ -747,7 +752,8 @@ export const createWorld = (host: HTMLElement) => {
       power = START_POWER;
       score = 0;
       seq = [];
-      path = [];
+      track = [];
+      times = [];
       lastSample = 0;
       P.set(h.start.x, 0, h.start.z);
       tgt.copy(P);

@@ -7,6 +7,8 @@ import type { LeaderEntry, MyHouse, StormResult } from '../../shared/api';
 //   day:{d}:owners   hash  username -> plotId
 //   day:{d}:hits     hash  plotId -> storms that flattened it
 //   day:{d}:first    hash  plotId -> first destroyer
+//   day:{d}:lock     hash  username -> 1 once their ranked storm is claimed (one per day)
+//   day:{d}:start:{name} string server time their ranked storm started
 //   day:{d}:heat     hash  heat cell -> storms that passed through it (storm map)
 //   day:{d}:path     hash  username -> that player's own path, for drawing it on the map
 //   day:{d}:storms   string ranked storms played on day d
@@ -20,6 +22,8 @@ const k = {
   plots: (d: number) => `day:${d}:plots`,
   owners: (d: number) => `day:${d}:owners`,
   hits: (d: number) => `day:${d}:hits`,
+  lock: (d: number) => `day:${d}:lock`,
+  start: (d: number, name: string) => `day:${d}:start:${name}`,
   heat: (d: number) => `day:${d}:heat`,
   path: (d: number) => `day:${d}:path`,
   first: (d: number) => `day:${d}:first`,
@@ -53,14 +57,31 @@ export const getPlots = async (d: number) => {
 
 export const getOwnerPlot = async (d: number, name: string) => (await redis.hGet(k.owners(d), name)) ?? null;
 
-/** Claims a plot for a player. Returns false if the plot is taken or the player already built. */
+/**
+ * Claims a plot for a player. Race-safe without a transaction: the player's owner slot is
+ * reserved first (HSETNX), so two concurrent claims by one player cannot both win, and the
+ * reservation is rolled back if the plot itself turns out to be taken.
+ */
 export const claimPlot = async (d: number, name: string, plot: string, owner: PlotOwner) => {
-  if (await redis.hGet(k.owners(d), name)) return false;
-  const ok = await redis.hSetNX(k.plots(d), plot, JSON.stringify(owner));
-  if (!ok) return false;
-  await redis.hSet(k.owners(d), { [name]: plot });
-  return true;
+  if (!(await redis.hSetNX(k.owners(d), name, plot))) return false;
+  if (await redis.hSetNX(k.plots(d), plot, JSON.stringify(owner))) return true;
+  await redis.hDel(k.owners(d), [name]);
+  return false;
 };
+
+/** Server-side clock for ranked storms: when this player's storm started. */
+export const markStormStart = (d: number, name: string, now: number) =>
+  redis.set(k.start(d, name), String(now), { expiration: new Date(now + 20 * 60_000) });
+export const getStormStart = async (d: number, name: string) => {
+  const v = await redis.get(k.start(d, name));
+  return v ? Number(v) : null;
+};
+
+/**
+ * One ranked storm per player per day. HSETNX makes this atomic, so concurrent submissions
+ * cannot both reach the shared totals (storm count, house damage, heat map).
+ */
+export const claimStormSlot = async (d: number, name: string) => (await redis.hSetNX(k.lock(d), name, '1')) === 1;
 
 export const getPlayed = async (d: number, name: string) => parse<StormResult>(await redis.hGet(k.played(d), name));
 
@@ -165,3 +186,14 @@ export const getHeat = async (d: number) => {
 };
 
 export const getPath = async (d: number, name: string) => parse<number[]>(await redis.hGet(k.path(d), name)) ?? [];
+
+export const unlock = (key: string) => redis.del(`lock:${key}`);
+
+/** Short-lived lock (SET NX with expiry) so concurrent scheduler and menu runs don't duplicate work. */
+export const tryLock = async (key: string, seconds: number) => {
+  try {
+    return (await redis.set(`lock:${key}`, '1', { nx: true, expiration: new Date(Date.now() + seconds * 1000) })) === 'OK';
+  } catch {
+    return false;
+  }
+};

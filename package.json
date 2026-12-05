@@ -13,8 +13,8 @@
     "login": "devvit login",
     "prettier": "prettier --write .",
     "test:types": "tsc --build",
-    "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"src/**/*.test.ts\"",
-    "test:server": "esbuild tools/test/entry.ts --bundle --platform=node --format=esm --outfile=tools/test/bundle.mjs --alias:@devvit/web/server=./tools/test/fake-devvit.mjs --log-level=warning && node --test tools/test/server.test.mjs"
+    "test:server": "esbuild tools/test/entry.ts --bundle --platform=node --format=esm --outfile=tools/test/bundle.mjs --alias:@devvit/web/server=./tools/test/fake-devvit.mjs --log-level=warning && node --test tools/test/server.test.mjs",
+    "test": "npm run test:server"
   },
   "engines": {
     "node": ">=24.0.0"

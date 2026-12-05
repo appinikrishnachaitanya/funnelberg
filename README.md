@@ -37,8 +37,10 @@ where to build tomorrow.
   The game bundle is about 145 KB gzipped; the feed preview is under 20 KB.
 - Tier ladder from Dust devil up to F6, physics debris, parachuting cows, screen shake, and synthesised sound (muted toggle).
 - Touch joystick on phones, point-to-steer with a mouse, arrow keys on a keyboard.
-- **Server-checked scores.** The server rebuilds the day's town and replays the swallow order, checking every item was
-  small enough for the storm at that moment, so scores can't be faked.
+- **Server-verified ranked storms.** The client sends the storm's route (position every quarter second) and the time of
+  each swallow. The server times the run on its own clock, rebuilds the day's town and replays everything: the storm must
+  start at the day's corner, never move faster than its size allows, and be close enough to, and big enough for, every
+  object it swallows. One ranked storm per player per day is claimed atomically before any shared totals change.
 - **Devvit Journeys**: storms report *started* and *completed*, so streaks and completions can show in Reddit's Games tab.
 - **Scheduler**: a new town is posted automatically every day at 00:02 UTC, with its pinned storm-report comment.
 - Score sharing follows the Devvit rules: results are posted as replies to the app's pinned comment, never as top-level comments.

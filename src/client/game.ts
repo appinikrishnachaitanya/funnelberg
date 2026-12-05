@@ -139,7 +139,15 @@ const tierUp = (name: string) => {
 };
 
 let lastSec = -1;
+/**
+ * Every screen change bumps this. Async panel loads compare it before touching the 3D scene,
+ * so a late response from a panel the player already closed can't hijack a running storm.
+ */
+let view = 0;
+const nextView = () => ++view;
+
 const runStorm = async (ranked: boolean) => {
+  nextView();
   const i = init;
   if (!i) return;
   unlockAudio();
@@ -184,11 +192,11 @@ const runStorm = async (ranked: boolean) => {
       else if (next) banner(`Next: ${next.name} unlocks ${next.unlocks}`);
       else banner('Town hall is yours. Flatten everything!');
     },
-    onEnd: (seq, ms, path) => void finishStorm(ranked, seq, ms, path),
+    onEnd: (seq, _ms, track, times) => void finishStorm(ranked, seq, track, times),
   });
 };
 
-const finishStorm = async (ranked: boolean, seq: string[], ms: number, path: number[]) => {
+const finishStorm = async (ranked: boolean, seq: string[], track: number[], times: number[]) => {
   setWind(0);
   endSound();
   $('hud').hidden = true;
@@ -200,7 +208,7 @@ const finishStorm = async (ranked: boolean, seq: string[], ms: number, path: num
   let error = '';
   if (ranked) {
     try {
-      result = await api.storm(seq, ms, path);
+      result = await api.storm({ seq, times, track });
       if (init) init.played = result;
     } catch (e) {
       error = e instanceof ApiError ? e.message : 'Could not save your storm.';
@@ -250,6 +258,7 @@ const updatePreview = () => world.preview(pickedPlot ? PLOT_BY_ID.get(pickedPlot
 const openBuild = async () => {
   const i = init;
   if (!i) return;
+  const ticket = nextView();
   if (!i.username) return say('Log in to Reddit to build a house.');
   show(null);
   $('build').hidden = false;
@@ -259,6 +268,7 @@ const openBuild = async () => {
   renderPickers();
   try {
     const t = await api.tomorrow();
+    if (ticket !== view) return;
     const corner = stormStart(t.day).name;
     const things = buildTown(t.day, t.taken);
     if (t.mine) {
@@ -286,12 +296,14 @@ const openBuild = async () => {
 const openMap = async () => {
   const i = init;
   if (!i) return;
+  const ticket = nextView();
   show(null);
   $('map').hidden = false;
   $('map-title').textContent = `Storm map · #${i.day}`;
   $('map-text').textContent = 'Loading everyone’s storms…';
   try {
     const m = await api.map();
+    if (ticket !== view) return;
     world.map(buildTown(m.day, i.plots), m.heat, m.mine);
     const n = m.storms;
     const lines = [
@@ -305,6 +317,7 @@ const openMap = async () => {
   }
 };
 $('map-close').addEventListener('click', () => {
+  nextView();
   $('map').hidden = true;
   if (init) world.showTown(buildTown(init.day, init.plots));
   world.demo();
@@ -312,6 +325,7 @@ $('map-close').addEventListener('click', () => {
 });
 
 const closeBuild = () => {
+  nextView();
   $('build').hidden = true;
   world.preview(null, style, color, '');
   if (init) world.showTown(buildTown(init.day, init.plots));
@@ -362,6 +376,7 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   unlockAudio();
   const act = b.dataset.act;
+  if (act !== 'build' && act !== 'map' && act !== 'share') nextView();
   if (act === 'ranked') void runStorm(true);
   else if (act === 'practice') void runStorm(false);
   else if (act === 'build') void openBuild();

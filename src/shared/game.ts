@@ -147,8 +147,10 @@ export const buildTown = (day: number, plots: Record<string, PlotOwner>): Thing[
   const rnd = rng(day * 9973 + 17);
   const out: Thing[] = [];
   let n = 0;
+  // Everything stays inside the area the storm can reach (it is held within MAP_HALF).
+  const inMap = (v: number) => Math.max(-(MAP_HALF - 1), Math.min(MAP_HALF - 1, v));
   const add = (k: Kind, x: number, z: number, r = 0, extra: Partial<Thing> = {}) =>
-    out.push({ id: `${k[0]}${n++}`, k, x: round(x), z: round(z), r: round(r), v: Math.floor(rnd() * 1000), ...extra });
+    out.push({ id: `${k[0]}${n++}`, k, x: round(inMap(x)), z: round(inMap(z)), r: round(r), v: Math.floor(rnd() * 1000), ...extra });
 
   for (const bx of BLOCKS)
     for (const bz of BLOCKS) {
@@ -274,4 +276,85 @@ export const calmestCorner = (heat: Record<string, number>) => {
   let best = 0;
   sums.forEach((s, i) => (s < sums[best]! ? (best = i) : 0));
   return CORNERS[best]!.name;
+};
+
+// ---------- ranked storm verification ----------
+
+/** The client samples the storm's position at least this often (ms). */
+export const TRACK_MS = 250;
+
+/** How close the storm must be to swallow something, at a given power (same rule the client uses). */
+export const reachFor = (power: number, size: number) => radiusFor(power) * (power < 2 ? 1.75 : 1.2) + size * 0.3;
+
+export type StormRun = {
+  /** Object ids in swallow order. */
+  seq: string[];
+  /** Milliseconds since the storm began, one per swallowed object. */
+  times: number[];
+  /** Flattened [t, x, z, t, x, z, ...] samples of the storm's position. */
+  track: number[];
+};
+
+/**
+ * Replays a ranked storm and checks it could really have happened: it starts at the day's
+ * corner, lasts a full storm, never moves faster than the storm's speed at that moment, and is
+ * close enough (and big enough) to everything it swallows. Returns the score, or a reason it failed.
+ */
+export const verifyStorm = (town: Thing[], start: Corner, run: StormRun) => {
+  const { seq, times, track } = run;
+  const fail = (reason: string) => ({ ok: false as const, reason });
+  if (!Array.isArray(seq) || !Array.isArray(times) || !Array.isArray(track)) return fail('missing data');
+  if (seq.length !== times.length || seq.length > 2000) return fail('swallow list mismatch');
+  const n = track.length / 3;
+  const minSamples = (STORM_SECONDS * 1000 * 0.9) / 1500;
+  if (!Number.isInteger(n) || n < minSamples || n > 4000) return fail('bad track length');
+  const T: number[] = [], X: number[] = [], Z: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const t = Number(track[i * 3]), x = Number(track[i * 3 + 1]), z = Number(track[i * 3 + 2]);
+    if (![t, x, z].every(Number.isFinite) || Math.abs(x) > MAP_HALF + 1 || Math.abs(z) > MAP_HALF + 1) return fail('bad track sample');
+    T.push(t); X.push(x); Z.push(z);
+  }
+  if (T[0]! > 1000 || Math.hypot(X[0]! - start.x, Z[0]! - start.z) > 3) return fail('storm did not start at the corner');
+  const end = T[n - 1]!;
+  if (end < STORM_SECONDS * 1000 * 0.95 || end > STORM_SECONDS * 1000 + 5000) return fail('storm length is wrong');
+
+  const byId = new Map(town.map((t) => [t.id, t]));
+  const seen = new Set<string>();
+  // Score as a function of time, from the swallow timestamps.
+  for (let k = 1; k < times.length; k++) if (!(Number(times[k]) >= Number(times[k - 1]))) return fail('swallows out of order');
+  let k = 0, score = 0;
+  const scoreAt = (t: number) => {
+    while (k < seq.length && Number(times[k]) <= t) {
+      const o = byId.get(seq[k]!);
+      if (o) score += KINDS[o.k].pts;
+      k++;
+    }
+    return score;
+  };
+  for (let i = 1; i < n; i++) {
+    const dt = T[i]! - T[i - 1]!;
+    if (!(dt > 0) || dt > 1500) return fail('track has a gap');
+    const p = powerFor(scoreAt(T[i]!));
+    const maxStep = (speedFor(p) * dt) / 1000 * 1.25 + 0.5;
+    if (Math.hypot(X[i]! - X[i - 1]!, Z[i]! - Z[i - 1]!) > maxStep) return fail('storm moved too fast');
+  }
+  // Each swallow: where was the storm at that moment, and could it reach the object?
+  let j = 0, total = 0;
+  for (let s = 0; s < seq.length; s++) {
+    const o = byId.get(seq[s]!);
+    const t = Number(times[s]);
+    if (!o || seen.has(o.id)) return fail('unknown or repeated object');
+    if (t < 0 || t > end + TRACK_MS * 2) return fail('swallow outside the storm');
+    const p = powerFor(total);
+    if (KINDS[o.k].size > p + 1e-9) return fail('object too big for the storm');
+    while (j < n - 2 && T[j + 1]! < t) j++;
+    const span = Math.max(1, T[j + 1]! - T[j]!);
+    const f = Math.min(1, Math.max(0, (t - T[j]!) / span));
+    const px = X[j]! + (X[j + 1]! - X[j]!) * f, pz = Z[j]! + (Z[j + 1]! - Z[j]!) * f;
+    if (Math.hypot(o.x - px, o.z - pz) > reachFor(p, KINDS[o.k].size) + 1.5) return fail('storm was too far away');
+    seen.add(o.id);
+    total += KINDS[o.k].pts;
+  }
+  const all = totalPoints(town);
+  return { ok: true as const, score: total, pct: all ? Math.round((total / all) * 100) : 0, tier: tierFor(powerFor(total)).name, swallowed: seen, route: X.flatMap((x, i) => (i % 2 ? [] : [Math.round(x), Math.round(Z[i]!)])) };
 };

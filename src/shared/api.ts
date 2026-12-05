@@ -47,7 +47,8 @@ export type TomorrowResponse = {
   mine: string | null;
 };
 
-export type StormRequest = { seq: string[]; ms: number; path?: number[] };
+/** A ranked storm, replayed and verified by the server (see verifyStorm). */
+export type StormRequest = { seq: string[]; times: number[]; track: number[] };
 export type MapResponse = { type: 'map'; day: number; storms: number; heat: Record<string, number>; mine: number[] };
 export type BuildRequest = { plot: string; style: HouseStyle; color: number };
 export type BuildResponse = { type: 'build'; ok: boolean; message: string; plot?: string };
