@@ -1,0 +1,33 @@
+* { box-sizing: border-box; min-width: 0; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #6f8799; font: 16px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #fff; }
+[hidden] { display: none !important; }
+.scene { position: relative; height: 100%; overflow: hidden; }
+.bg { position: absolute; inset: -3%; background: #6f8799 url('/feed.webp') 68% 60% / cover no-repeat; animation: drift 18s ease-in-out infinite alternate; }
+/* Slow cloud shadows sweeping across town. */
+.shadows { position: absolute; inset: 0; background: radial-gradient(ellipse 40% 30% at 20% 70%, rgba(10, 14, 28, 0.35), transparent 70%), radial-gradient(ellipse 35% 25% at 80% 85%, rgba(10, 14, 28, 0.3), transparent 70%); animation: shade 14s linear infinite; mix-blend-mode: multiply; }
+.rain { position: absolute; inset: -20% 0 0; background: repeating-linear-gradient(105deg, transparent 0 14px, rgba(255, 255, 255, 0.07) 14px 15px); animation: rain 0.7s linear infinite; }
+.flash { position: absolute; inset: 0; background: radial-gradient(circle at 70% 10%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 60%); opacity: 0; animation: flash 9s infinite; }
+.scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(14, 20, 36, 0.86) 0%, rgba(14, 20, 36, 0.55) 38%, rgba(14, 20, 36, 0) 62%), linear-gradient(0deg, rgba(14, 20, 36, 0.45), transparent 30%); }
+.content { position: absolute; left: 0; top: 0; bottom: 0; padding: 20px 20px 18px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 9px; align-items: flex-start; max-width: min(64%, 420px); }
+.live { font-size: 13px; font-weight: 800; letter-spacing: 0.02em; background: rgba(255, 79, 94, 0.95); padding: 4px 10px; border-radius: 999px; box-shadow: 0 2px 10px rgba(255, 79, 94, 0.5); }
+h1 { margin: 0; font-family: 'Lilita One', 'Arial Rounded MT Bold', system-ui, sans-serif; font-weight: 400; font-size: clamp(30px, min(8.2vw, 12vh), 56px); line-height: 0.95; white-space: nowrap; letter-spacing: 0.01em; text-shadow: 0 4px 0 rgba(0, 0, 0, 0.35), 0 0 24px rgba(0, 0, 0, 0.35); }
+h1 span { color: #ffd23f; display: inline-block; }
+.tag { margin: 0; font-weight: 700; font-size: 15px; line-height: 1.3; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6); max-width: 30ch; }
+.sub, .mine { margin: 0; font-weight: 700; font-size: 14px; padding: 5px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.16); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(255, 255, 255, 0.22); }
+.mine { background: rgba(255, 210, 63, 0.95); color: #1b1b1b; border-color: transparent; }
+.play { margin-top: 6px; font: inherit; font-weight: 800; font-size: 18px; min-height: 50px; padding: 11px 22px; border: 0; border-radius: 999px; background: #ffd23f; color: #1b1b1b; box-shadow: 0 5px 0 #b38f10, 0 10px 24px rgba(0, 0, 0, 0.35); cursor: pointer; animation: pulse 2.4s ease-in-out infinite; }
+.play:active { transform: translateY(3px); box-shadow: 0 2px 0 #b38f10; }
+.play:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+@keyframes drift { from { transform: scale(1.02) translateX(0); } to { transform: scale(1.06) translateX(-1.5%); } }
+@keyframes shade { from { background-position: -40vw 0, 20vw 0; } to { background-position: 60vw 0, -60vw 0; } }
+@keyframes rain { from { transform: translateY(0); } to { transform: translateY(15%); } }
+@keyframes flash { 0%, 90%, 93%, 100% { opacity: 0; } 91% { opacity: 0.9; } 92% { opacity: 0.2; } 92.5% { opacity: 0.7; } }
+@keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+@media (max-aspect-ratio: 1/1) {
+  .content { max-width: 78%; justify-content: flex-end; padding-bottom: 22px; }
+  .scrim { background: linear-gradient(0deg, rgba(14, 20, 36, 0.92) 0%, rgba(14, 20, 36, 0.6) 45%, rgba(14, 20, 36, 0) 70%); }
+  .bg { background-position: 72% 40%; }
+}
+@media (max-height: 420px) { .tag { display: none; } .content { gap: 7px; padding-top: 14px; padding-bottom: 14px; } .play { min-height: 44px; font-size: 16px; padding: 9px 18px; } }
+@media (max-height: 330px) { .sub { display: none !important; } }
+@media (prefers-reduced-motion: reduce) { .bg, .shadows, .rain, .flash, .play { animation: none; } }

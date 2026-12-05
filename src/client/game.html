@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, width=device-width, height=device-height, user-scalable=0" />
+    <link rel="stylesheet" type="text/css" href="game.css" />
+    <title>Funnelburg</title>
+  </head>
+  <body>
+    <main id="stage">
+      <button class="icon-btn" id="mute" type="button" aria-label="Sound">🔊</button>
+
+      <div class="hud" id="hud" hidden>
+        <div class="chip">Flattened <b id="pct">0%</b></div>
+        <div class="meter"><i id="bar"></i></div>
+        <div class="chip">Storm <b id="tier">Dust devil</b></div>
+        <div class="chip big"><b id="time">60</b></div>
+      </div>
+      <div class="banner" id="banner" hidden></div>
+      <div class="toasts" id="toasts" aria-live="polite"></div>
+      <div class="flash" id="flash"></div>
+      <div class="coach" id="coach" hidden><div class="hand">👆</div><p>Drag to steer</p><small>Swallow small things to grow</small></div>
+
+      <section class="panel" id="loading">
+        <h1>Funnelburg</h1>
+        <p class="muted">Loading today’s town…</p>
+      </section>
+
+      <section class="panel" id="intro" hidden></section>
+      <section class="panel" id="end" hidden></section>
+      <section class="panel" id="board" hidden></section>
+
+      <section class="sheet" id="map" hidden>
+        <div class="sheet-head">
+          <h2 id="map-title">Storm map</h2>
+          <button class="icon-btn inline" id="map-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="legend"><span>Calm</span><i></i><span>Stormy</span></div>
+        <p class="muted" id="map-text">Loading everyone’s storms…</p>
+      </section>
+
+      <section class="sheet" id="build" hidden>
+        <div class="sheet-head">
+          <h2>Build tomorrow’s house</h2>
+          <button class="icon-btn inline" id="build-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <p class="muted" id="build-hint">Tap a glowing plot.</p>
+        <div class="row" id="styles"></div>
+        <div class="row" id="colors"></div>
+        <button class="primary" id="build-go" type="button" disabled>Build here</button>
+      </section>
+    </main>
+    <script type="module" src="game.ts"></script>
+  </body>
+</html>
