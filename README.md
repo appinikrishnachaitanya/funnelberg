@@ -2,10 +2,6 @@
 
 **Build your house today. Tomorrow, everyone's tornado comes for it.**
 
-![Funnelburg feed card](docs/feed-card.png)
-
-![A storm tearing through town](docs/storm.png)
-
 Funnelburg is a daily game for Reddit, built on Devvit Web for Reddit's Game of the Day Hackathon.
 Every day the community builds a toy town together, and then everyone takes turns flattening it as a tornado.
 
