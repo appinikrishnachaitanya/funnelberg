@@ -313,3 +313,13 @@ test('discussion: the pinned prompt asks where you built, and shares say which c
   await req('share', {}, 'alice');
   assert.match(state.comments.at(-1).text, /Built in the (north|south)-(east|west)/);
 });
+
+test('the signed-in username from the request context is used even if the API lookup returns nothing', async () => {
+  setDay(today);
+  state.user = undefined;
+  context.username = 'ctx_player';
+  const r = await req('init');
+  assert.equal(r.json.username, 'ctx_player');
+  context.username = undefined;
+  assert.equal((await req('init')).json.username, null, 'no context and no API user means logged out');
+});

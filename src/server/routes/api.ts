@@ -66,7 +66,19 @@ const postDay = async () => {
   return dayNumber();
 };
 
-const username = async () => (await reddit.getCurrentUsername()) ?? null;
+/**
+ * The signed-in player. Reddit sends the username with each request (context.username);
+ * the API lookup is a fallback. Null means a logged-out visitor.
+ */
+const username = async () => {
+  if (context.username) return context.username;
+  try {
+    return (await reddit.getCurrentUsername()) ?? null;
+  } catch (err) {
+    console.error('Could not look up the current user', err);
+    return null;
+  }
+};
 
 /** Logged-out visitors are timed by their Reddit visitor id until they sign in. */
 const visitorKey = () => (context.loid ? `anon:${context.loid}` : null);
