@@ -1,6 +1,6 @@
 import { redis } from '@devvit/web/server';
 import type { PlotOwner } from '../../shared/game';
-import type { LeaderEntry, MyHouse, StormResult } from '../../shared/api';
+import type { HouseBoard, HouseEntry, LeaderEntry, MyHouse, StormBoard, StormResult } from '../../shared/api';
 
 // Redis layout (Devvit Redis is already scoped to each subreddit install):
 //   day:{d}:plots    hash  plotId -> PlotOwner JSON (houses built for day d)
@@ -126,14 +126,24 @@ export const recordStorm = async (
   return result;
 };
 
-export const getLeaderboard = async (d: number, n = 10): Promise<LeaderEntry[]> => {
-  const rows = await redis.zRange(k.lb(d), 0, n - 1, { by: 'rank', reverse: true });
-  const out: LeaderEntry[] = [];
-  for (const r of rows) {
-    const p = await getPlayed(d, r.member);
-    out.push({ name: r.member, score: r.score, tier: p?.tier ?? '', pct: p?.pct ?? 0 });
+/** 1 + the number of players with a strictly higher score (scores are whole numbers). */
+const stormRank = async (d: number, score: number) => 1 + (await redis.zRange(k.lb(d), score + 1, '+inf', { by: 'score' })).length;
+
+export const getStormBoard = async (d: number, name: string | null, n = 10): Promise<StormBoard> => {
+  const [players, rows] = await Promise.all([redis.zCard(k.lb(d)), redis.zRange(k.lb(d), 0, n + 19, { by: 'rank', reverse: true })]);
+  rows.sort((a, b) => b.score - a.score || a.member.localeCompare(b.member));
+  const entry = async (member: string, score: number, rank: number): Promise<LeaderEntry> => {
+    const p = await getPlayed(d, member);
+    return { rank, name: member, score, tier: p?.tier ?? '', pct: p?.pct ?? 0 };
+  };
+  const top: LeaderEntry[] = [];
+  for (const r of rows.slice(0, n)) top.push(await entry(r.member, r.score, 1 + rows.filter((o) => o.score > r.score).length));
+  let me: LeaderEntry | null = null;
+  if (name) {
+    const score = await redis.zScore(k.lb(d), name);
+    if (score !== undefined) me = await entry(name, score, await stormRank(d, score));
   }
-  return out;
+  return { players, top, me };
 };
 
 export const getMyHouse = async (d: number, name: string): Promise<MyHouse | null> => {
@@ -147,17 +157,14 @@ export const getMyHouse = async (d: number, name: string): Promise<MyHouse | nul
   return { day: d, plot, storms, hits: Number(hits ?? 0), firstBy: first ?? null };
 };
 
-/** Houses that survived the most storms today. */
-export const getSurvivors = async (d: number, n = 5) => {
-  const [owners, hits, storms] = await Promise.all([
-    redis.hGetAll(k.owners(d)),
-    redis.hGetAll(k.hits(d)),
-    getStorms(d),
-  ]);
-  return Object.entries(owners)
-    .map(([name, plot]) => ({ name, storms, hits: Number(hits[plot] ?? 0) }))
-    .sort((a, b) => a.hits - b.hits || a.name.localeCompare(b.name))
-    .slice(0, n);
+/** Last houses standing: fewest storms that reached them, ties share a rank. */
+export const getHouseBoard = async (d: number, name: string | null, n = 10): Promise<HouseBoard> => {
+  const [owners, hits, storms] = await Promise.all([redis.hGetAll(k.owners(d)), redis.hGetAll(k.hits(d)), getStorms(d)]);
+  const all = Object.entries(owners)
+    .map(([member, plot]) => ({ name: member, storms, hits: Number(hits[plot] ?? 0) }))
+    .sort((a, b) => a.hits - b.hits || a.name.localeCompare(b.name));
+  const ranked: HouseEntry[] = all.map((h) => ({ ...h, rank: 1 + all.filter((o) => o.hits < h.hits).length }));
+  return { houses: ranked.length, top: ranked.slice(0, n), me: name ? (ranked.find((h) => h.name === name) ?? null) : null };
 };
 
 export const setPostDay = async (d: number, postId: string) => {

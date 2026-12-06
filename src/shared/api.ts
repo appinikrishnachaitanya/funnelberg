@@ -1,6 +1,11 @@
 import type { HouseStyle, PlotOwner } from './game';
 
-export type LeaderEntry = { name: string; score: number; tier: string; pct: number };
+/** Competition ranking: equal scores share a rank (1, 2, 2, 4). */
+export type LeaderEntry = { rank: number; name: string; score: number; tier: string; pct: number };
+export type HouseEntry = { rank: number; name: string; storms: number; hits: number };
+export type StormBoard = { players: number; top: LeaderEntry[]; me: LeaderEntry | null };
+export type HouseBoard = { houses: number; top: HouseEntry[]; me: HouseEntry | null };
+export type BoardResponse = { type: 'board'; day: number; storms: StormBoard; houses: HouseBoard };
 
 export type StormResult = {
   score: number;
@@ -36,8 +41,17 @@ export type InitResponse = {
   houseToday: MyHouse | null;
   /** Plot this player already claimed for tomorrow. */
   houseTomorrow: string | null;
-  leaderboard: LeaderEntry[];
-  survivors: { name: string; storms: number; hits: number }[];
+  board: BoardResponse;
+  /** Today's day number (a shared post may be an older town). */
+  current: number;
+  /** Permalink to today's post when this post is an older town, else null. */
+  todayUrl: string | null;
+  /** The player's house standing in today's town (built yesterday): the House Report. */
+  houseReport: MyHouse | null;
+  /** When the next town is posted (ms since epoch). */
+  nextTownAt: number;
+  /** Signed in: the server knows a logged-out storm of theirs that can be saved now. */
+  canSaveTrial: boolean;
 };
 
 export type TomorrowResponse = {

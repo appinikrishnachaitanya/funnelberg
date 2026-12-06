@@ -1,4 +1,4 @@
-import type { BuildRequest, BuildResponse, InitResponse, MapResponse, ShareResponse, StormRequest, StormResult, TomorrowResponse } from '../shared/api';
+import type { BoardResponse, BuildRequest, BuildResponse, InitResponse, LeaderEntry, MapResponse, ShareResponse, StormRequest, StormResult, TomorrowResponse } from '../shared/api';
 import { buildTown, dayNumber, pathCells, rng, scoreStorm, stormStart, verifyStorm, type PlotOwner } from '../shared/game';
 
 /** `?mock` runs the game against an in-browser fake server, for local testing outside Reddit. */
@@ -24,6 +24,7 @@ export const api = {
   start: () => call<{ ok: boolean }>('start', {}),
   storm: (run: StormRequest) => call<StormResult>('storm', run),
   map: () => call<MapResponse>('map'),
+  board: () => call<BoardResponse>('board'),
   tomorrow: () => call<TomorrowResponse>('tomorrow'),
   build: (req: BuildRequest) => call<BuildResponse>('build', req),
   share: (note: string) => call<ShareResponse>('share', { note }),
@@ -32,7 +33,11 @@ export const api = {
 // ---------- mock server (local testing only) ----------
 
 const NAMES = ['maple_syrup_42', 'cloudwatcher', 'BarnOwlBob', 'quietkettle', 'tornado_tina', 'pixel_farmer', 'ZestyLemon', 'nightbus', 'GrandmaGuts', 'sofa_king'];
-const mockDay = dayNumber();
+/** Mock scenarios: ?mock&anon (logged out), ?mock&saved (just signed in after a trial), ?mock&old (an older post). */
+const Q = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
+const mockCurrent = dayNumber();
+const mockDay = Q.has('old') ? mockCurrent - 2 : mockCurrent;
+const mockUser = Q.has('anon') ? null : 'you';
 const mockPlots: Record<number, Record<string, PlotOwner>> = { [mockDay]: {}, [mockDay + 1]: {} };
 const seedPlots = (d: number, n: number) => {
   const ids = ['p-32_-32_1', 'p16_16_2', 'p-16_0_3', 'p32_0_0', 'p0_-16_1', 'p-32_16_2', 'p16_-32_0', 'p32_32_3', 'p0_16_0', 'p-16_-16_2'];
@@ -64,23 +69,46 @@ const mockHeat: Record<string, number> = {};
 }
 let mockMine: string | null = null;
 
+// 57 other storms today: the top few by name, the rest filler, with ties to show shared ranks.
+const MOCK_TOP = [['tornado_tina', 3120, 'F5', 71], ['nightbus', 2650, 'F5', 60], ['ZestyLemon', 2650, 'F5', 60], ['quietkettle', 1810, 'F4', 41],
+  ['BarnOwlBob', 960, 'F3', 22], ['cloudwatcher', 900, 'F3', 20], ['sofa_king', 880, 'F3', 20], ['pixel_farmer', 700, 'F3', 16],
+  ['GrandmaGuts', 640, 'F3', 15], ['maple_syrup_42', 600, 'F3', 14], ['dusty_road', 520, 'F2', 12], ['lamp_post', 400, 'F2', 9]] as const;
+const mockBoard = (): BoardResponse => {
+  const rows: { name: string; score: number; tier: string; pct: number }[] = MOCK_TOP.map(([name, score, tier, pct]) => ({ name, score, tier, pct }));
+  for (let n = 0; n < 45; n++) rows.push({ name: `storm_fan_${n}`, score: 300 - n * 5, tier: 'F2', pct: 6 });
+  if (mockPlayed && mockUser) rows.push({ name: mockUser, score: mockPlayed.score, tier: mockPlayed.tier, pct: mockPlayed.pct });
+  rows.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  const ranked: LeaderEntry[] = rows.map((r) => ({ ...r, rank: 1 + rows.filter((o) => o.score > r.score).length }));
+  const houses = [['BarnOwlBob', 0], ['maple_syrup_42', 1], ['cloudwatcher', 1], ['you', 2], ['nightbus', 3], ['quietkettle', 5], ['sofa_king', 6], ['ZestyLemon', 7], ['pixel_farmer', 9], ['GrandmaGuts', 11], ['tornado_tina', 12], ['lamp_post', 13]] as const;
+  const hrows = houses.filter(([n]) => mockUser || n !== 'you').map(([name, hits]) => ({ name, storms: 14, hits }));
+  const hranked = hrows.map((h) => ({ ...h, rank: 1 + hrows.filter((o) => o.hits < h.hits).length }));
+  return {
+    type: 'board', day: mockDay,
+    storms: { players: rows.length, top: ranked.slice(0, 10), me: mockUser ? (ranked.find((r) => r.name === mockUser) ?? null) : null },
+    houses: { houses: hranked.length, top: hranked.slice(0, 3), me: mockUser ? (hranked.find((h) => h.name === mockUser) ?? null) : null },
+  };
+};
+
 const mock = async <T>(path: string, body?: unknown): Promise<T> => {
   await new Promise((r) => setTimeout(r, 150));
   const out = (x: unknown) => x as T;
   if (path === 'init')
     return out({
-      type: 'init', day: mockDay, username: 'you', plots: mockPlots[mockDay]!, storms: 57, builders: Object.keys(mockPlots[mockDay]!).length,
-      played: mockPlayed, streak: 3,
-      houseToday: { day: mockDay, plot: 'p16_0_1', storms: 57, hits: 16, firstBy: 'tornado_tina' },
+      type: 'init', day: mockDay, username: mockUser, plots: mockPlots[mockDay]!, storms: 57, builders: Object.keys(mockPlots[mockDay]!).length,
+      played: mockPlayed, streak: mockUser ? 3 : 0,
+      houseToday: mockUser ? { day: mockDay, plot: 'p16_0_1', storms: 57, hits: 16, firstBy: 'tornado_tina' } : null,
       houseTomorrow: mockMine,
-      leaderboard: [
-        { name: 'tornado_tina', score: 3120, tier: 'F5', pct: 71 }, { name: 'nightbus', score: 2650, tier: 'F5', pct: 60 },
-        { name: 'ZestyLemon', score: 1810, tier: 'F4', pct: 41 }, { name: 'quietkettle', score: 960, tier: 'F3', pct: 22 },
-      ],
-      survivors: [{ name: 'BarnOwlBob', storms: 57, hits: 2 }, { name: 'maple_syrup_42', storms: 57, hits: 5 }, { name: 'you', storms: 57, hits: 16 }],
+      board: mockBoard(),
+      current: mockCurrent,
+      todayUrl: mockDay === mockCurrent ? null : 'https://www.reddit.com/r/funnelburg_dev/comments/today',
+      houseReport: mockUser ? { day: mockCurrent, plot: 'p16_0_1', storms: 14, hits: 2, firstBy: 'tornado_tina' } : null,
+      nextTownAt: Date.now() + (8 * 60 + 24) * 60_000,
+      canSaveTrial: Q.has('saved') && !mockPlayed,
     } satisfies InitResponse);
+  if (path === 'board') return out(mockBoard());
   if (path === 'start') return out({ ok: true });
   if (path === 'storm') {
+    if (!mockUser) throw new ApiError('Sign in with Reddit to save this storm.');
     const run = body as StormRequest;
     const v = verifyStorm(buildTown(mockDay, mockPlots[mockDay]!), stormStart(mockDay), run);
     if (!v.ok) throw new ApiError(`That storm could not be verified (${v.reason}).`);
@@ -91,7 +119,7 @@ const mock = async <T>(path: string, body?: unknown): Promise<T> => {
     const s = scoreStorm(town, seq);
     if (!s) throw new ApiError('That storm could not be verified.');
     const victims = town.filter((t) => t.owner && s.swallowed.has(t.id)).map((t) => t.owner!.o);
-    mockPlayed = { score: s.score, pct: s.pct, tier: s.tier, rank: s.score > 3120 ? 1 : s.score > 1810 ? 3 : 5, players: 58, victims, streak: 4 };
+    mockPlayed = { score: s.score, pct: s.pct, tier: s.tier, rank: 1 + MOCK_TOP.filter((r) => r[1] > s.score).length, players: MOCK_TOP.length + 46, victims, streak: 4 };
     return out(mockPlayed);
   }
   if (path === 'tomorrow') return out({ type: 'tomorrow', day: mockDay + 1, taken: mockPlots[mockDay + 1]!, mine: mockMine } satisfies TomorrowResponse);

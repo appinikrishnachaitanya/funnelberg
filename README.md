@@ -23,6 +23,19 @@ Two ways to win every day: 🌪️ **biggest storm** and 🏠 **last house stand
 the whole subreddit's storms went (and their own route as a white line), plus the calmest corner: the best tip for
 where to build tomorrow.
 
+## The daily loop, screen by screen
+
+- **Play straight from the feed.** Tapping the feed card drops you into today's storm. Logged-out visitors can try a
+  full storm; signing in with Reddit saves it under their username and unlocks building.
+- **Storm Report → build tomorrow's house.** One card with your tier, % flattened and rank, and *Build tomorrow's
+  house* as the next step. After placing it you see your house and a live *Next town in 8h 24m* countdown.
+- **House Report on return.** The feed card and welcome screen open with how your house did: *Your house survived
+  12 of 14 storms. First flattened by u/name.* Older posts say which day they're from and link to today's town.
+- **Two live leaderboards.** Biggest storms and last houses standing refresh after a ranked run and whenever the board
+  opens, show your rank even outside the top 10, and share ranks on ties (1, 2, 2, 4).
+- **One discussion per town.** The pinned Storm Reports comment asks *Where did you build, and did that corner actually
+  hold up?* Sharing is always an explicit choice and posts a short result (with the corner you built in) as a reply.
+
 ## Why it fits Reddit
 
 - **Async by design.** Your house is the mark you leave for the next player. Nobody has to be online at the same time.

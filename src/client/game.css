@@ -86,3 +86,22 @@ textarea { width: 100%; resize: none; font: inherit; font-size: 16px; color: var
 @keyframes swipe { 0%, 100% { transform: translateX(-46px) rotate(-12deg); } 50% { transform: translateX(46px) rotate(12deg); } }
 @media (prefers-reduced-motion: reduce) { .hand { animation: none; } }
 @media (prefers-reduced-motion: reduce) { .panel, .toast, .tierup, .flash.on { animation: none; } }
+
+/* House Report, scorecard and boards */
+.center { text-align: center; margin: 0; }
+.report { display: flex; gap: 12px; align-items: center; }
+.report .ico { font-size: 34px; line-height: 1; }
+.report b { font-size: 17px; }
+.report.hero { background: linear-gradient(135deg, #ffd23f, #ffb43f); color: #1b1b1b; border: 0; }
+.report.hero .muted, .report.hero b { color: #1b1b1b; }
+.report.hero strong { color: #a0281f; }
+.pill.old { display: inline-block; margin-bottom: 8px; background: #2a3344; color: var(--mute); }
+.scorecard { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; align-items: stretch; margin: 6px 0 10px; }
+.scorecard > div { display: flex; flex-direction: column; justify-content: center; }
+.two button { white-space: nowrap; font-size: 15px; padding-left: 10px; padding-right: 10px; }
+.scorecard > div { background: #1f2633; border: 1px solid var(--line); border-radius: 14px; padding: 10px; text-align: center; }
+.scorecard b { display: block; font-family: var(--display); font-size: 32px; line-height: 1.05; }
+.scorecard .big-tier { font-size: 44px; }
+.scorecard .muted { margin: 2px 0 0; font-size: 13px; display: block; }
+.list li.gap { border-bottom: 0; padding: 0; color: var(--mute); }
+.card.share { margin-top: 12px; }

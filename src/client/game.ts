@@ -1,6 +1,6 @@
 import '@fontsource/lilita-one/latin-400.css';
-import { showToast } from '@devvit/web/client';
-import type { InitResponse, StormResult } from '../shared/api';
+import { navigateTo, showLoginPrompt, showToast } from '@devvit/web/client';
+import type { BoardResponse, InitResponse, StormRequest, StormResult } from '../shared/api';
 import {
   HOUSE_STYLES,
   KINDS,
@@ -10,6 +10,7 @@ import {
   WALL_COLORS,
   buildTown,
   calmestCorner,
+  quarterOf,
   scoreStorm,
   stormStart,
   type HouseStyle,
@@ -36,6 +37,47 @@ const say = (msg: string) => {
   }
 };
 
+// Small persistent bits. Storage can be blocked in some webviews, so every access is guarded.
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string | null) => {
+    try {
+      if (v === null) localStorage.removeItem(k);
+      else localStorage.setItem(k, v);
+    } catch {
+      /* storage blocked */
+    }
+  },
+};
+/** A storm played while logged out, kept so it can be saved right after signing in. */
+type Pending = { day: number; at: number; run: StormRequest };
+const loadPending = (day: number): Pending | null => {
+  try {
+    const p = JSON.parse(store.get('fb-pending') ?? 'null') as Pending | null;
+    return p && p.day === day && Date.now() - p.at < 14 * 60_000 ? p : null;
+  } catch {
+    return null;
+  }
+};
+const fmtLeft = (ms: number) => {
+  const m = Math.max(0, Math.round(ms / 60_000));
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+};
+const ago = (days: number) => (days === 1 ? 'yesterday' : `${days} days ago`);
+
+/**
+ * Every screen change bumps this. Async panel loads compare it before touching the 3D scene,
+ * so a late response from a panel the player already closed can't hijack a running storm.
+ */
+let view = 0;
+const nextView = () => ++view;
+
 const world = createWorld($('stage'));
 let init: InitResponse | null = null;
 let town: Thing[] = [];
@@ -50,58 +92,77 @@ muteBtn.addEventListener('click', () => {
   syncMute();
 });
 
-// ---------- intro ----------
-const houseLine = (i: InitResponse) => {
-  const h = i.houseToday;
-  if (!h) return `<div class="card house-card"><span class="ico">🏡</span><div>No house in this town yet. Storm it, then <strong>build yours for tomorrow</strong>.</div></div>`;
-  const alive = h.storms - h.hits;
-  const verdict = h.storms === 0 ? 'No storms yet. It’s standing proud.' : h.hits === 0 ? `Untouched by all ${h.storms} storms! 🏆` : `Survived <strong>${alive} of ${h.storms}</strong> storms.`;
-  const by = h.firstBy ? `<div class="muted">First flattened by u/${esc(h.firstBy)}</div>` : '';
-  return `<div class="card house-card"><span class="ico">🏠</span><div>Your house: ${verdict}${by}</div></div>`;
+// ---------- welcome: House Report first, then one clear action ----------
+const houseReport = (i: InitResponse) => {
+  const h = i.houseReport;
+  if (!i.username) return `<div class="card report"><span class="ico">🏡</span><div><b>Build a house in tomorrow’s town.</b><div class="muted">Try a storm now. Sign in with Reddit to save it and build.</div></div></div>`;
+  if (!h) {
+    return i.houseTomorrow
+      ? `<div class="card report"><span class="ico">🏗️</span><div><b>Your house is ready for tomorrow.</b><div class="muted">Next town in ${fmtLeft(i.nextTownAt - Date.now())}.</div></div></div>`
+      : `<div class="card report"><span class="ico">🏡</span><div><b>You don’t have a house in today’s town.</b><div class="muted">Storm it, then build one for tomorrow.</div></div></div>`;
+  }
+  const verdict = h.storms === 0 ? 'is standing. No storms yet.' : h.hits === 0 ? `survived all <strong>${h.storms}</strong> storms! 🏆` : `survived <strong>${h.storms - h.hits} of ${h.storms}</strong> storms.`;
+  const by = h.firstBy ? ` First flattened by <b>u/${esc(h.firstBy)}</b>.` : '';
+  return `<div class="card report hero"><span class="ico">${h.hits ? '🏚️' : '🏠'}</span><div><b>Your house ${verdict}</b><div class="muted">${by}</div></div></div>`;
 };
 
 const renderIntro = () => {
   const i = init;
   if (!i) return;
+  const old = i.day !== i.current;
   const played = i.played;
-  const tomorrowBtn = i.houseTomorrow
-    ? `<button class="secondary" type="button" data-act="build">✓ Tomorrow’s house built</button>`
-    : `<button class="secondary" type="button" data-act="build">🏗️ Build tomorrow’s house</button>`;
+  let primary: string;
+  if (old) primary = i.todayUrl ? `<button class="primary" type="button" data-act="today">🌪️ Play today’s town</button>` : `<button class="primary" type="button" data-act="practice">🌪️ Practice in this town</button>`;
+  else if (!played) primary = `<button class="primary" type="button" data-act="ranked">🌪️ ${i.username ? 'Play today’s storm' : 'Try today’s storm'}</button>`;
+  else if (i.username && !i.houseTomorrow) primary = `<button class="primary" type="button" data-act="build">🏗️ Build tomorrow’s house</button>`;
+  else primary = `<button class="primary" type="button" data-act="practice">🌪️ Practice storm</button>`;
   $('intro').innerHTML = `
+    ${old ? `<div class="pill old">This is Funnelburg #${i.day}, from ${ago(i.current - i.day)}</div>` : ''}
     <h1>Funnelburg #${i.day}</h1>
-    <p class="muted">${i.builders ? `Built by <b>${i.builders}</b> ${i.builders === 1 ? 'redditor' : 'redditors'}` : 'A brand-new town'} · <b>${i.storms}</b> ${i.storms === 1 ? 'storm' : 'storms'} so far</p>
-    <div class="stat-row">${i.streak > 0 ? `<span class="pill hot">🔥 ${i.streak}-day streak</span>` : ''}<span class="pill">Storm forms in the ${stormStart(i.day).name}</span></div>
-    ${houseLine(i)}
-    ${played ? `<div class="card">Today’s storm: <strong>${esc(played.tier)}</strong> · flattened <strong>${played.pct}%</strong> · #${played.rank} of ${played.players}</div>` : ''}
+    <p class="muted">${i.builders ? `Built by <b>${i.builders}</b> ${i.builders === 1 ? 'redditor' : 'redditors'}` : 'A brand-new town'} · <b>${i.storms}</b> ${i.storms === 1 ? 'storm' : 'storms'} so far${i.streak > 0 ? ` · 🔥 ${i.streak}-day streak` : ''}</p>
+    ${houseReport(i)}
+    ${played && !old ? `<div class="card">Today’s storm: <strong>${esc(played.tier)}</strong> · flattened <strong>${played.pct}%</strong>${i.board.storms.me ? ` · #${i.board.storms.me.rank} of ${i.board.storms.players}` : ''}</div>` : ''}
     <div class="stack">
-      ${played
-        ? `<button class="primary" type="button" data-act="practice">🌪️ Practice storm</button>`
-        : i.username
-          ? `<button class="primary" type="button" data-act="ranked">🌪️ Unleash the storm</button><p class="muted" style="text-align:center;margin:0">One ranked storm a day · 60 seconds · drag to steer</p>`
-          : `<button class="primary" type="button" data-act="practice">🌪️ Practice storm</button><p class="muted" style="text-align:center;margin:0">Log in to Reddit for ranked storms and a house.</p>`}
-      <div class="two">${tomorrowBtn}<button class="secondary" type="button" data-act="board">🏆 Leaderboard</button></div>
-      <button class="secondary" type="button" data-act="map">🗺️ Storm map: where everyone’s storm went</button>
+      ${primary}
+      ${!played && !old ? `<p class="muted center">60 seconds · drag to steer · one ranked storm a day</p>` : ''}
+      <div class="two"><button class="secondary" type="button" data-act="board">🏆 Leaderboards</button><button class="secondary" type="button" data-act="map">🗺️ Storm map</button></div>
     </div>`;
   show('intro');
 };
 
-// ---------- leaderboard ----------
-const renderBoard = () => {
+// ---------- leaderboards: the town's comparison, with your own rank ----------
+const row = (rank: number, name: string, right: string, me: boolean) =>
+  `<li class="${me ? 'me' : ''}"><span>${rank}</span><span>u/${esc(name)}${me ? ' (you)' : ''}</span><span class="r">${right}</span></li>`;
+const renderBoard = (b: BoardResponse) => {
   const i = init;
   if (!i) return;
   const me = i.username;
-  const storms = i.leaderboard.length
-    ? i.leaderboard.map((r, n) => `<li class="${r.name === me ? 'me' : ''}"><span>${n + 1}</span><span>u/${esc(r.name)}</span><span class="r">${esc(r.tier)} · ${r.pct}%</span></li>`).join('')
-    : '<li><span></span><span class="muted">No storms yet. Be the first!</span><span></span></li>';
-  const houses = i.survivors.length
-    ? i.survivors.map((r, n) => `<li class="${r.name === me ? 'me' : ''}"><span>${n + 1}</span><span>u/${esc(r.name)}</span><span class="r">${r.storms - r.hits}/${r.storms} survived</span></li>`).join('')
-    : '<li><span></span><span class="muted">No player houses in this town yet.</span><span></span></li>';
+  const st = b.storms, hs = b.houses;
+  const stormRows = st.top.length ? st.top.map((r) => row(r.rank, r.name, `${esc(r.tier)} · ${r.pct}%`, r.name === me)).join('') : '<li><span></span><span class="muted">No storms yet. Be the first!</span><span></span></li>';
+  const stormMe = st.me && !st.top.some((r) => r.name === me) ? `<li class="gap"><span></span><span>…</span><span></span></li>${row(st.me.rank, st.me.name, `${esc(st.me.tier)} · ${st.me.pct}%`, true)}` : '';
+  const houseRows = hs.top.length ? hs.top.map((r) => row(r.rank, r.name, `${r.storms - r.hits}/${r.storms} survived`, r.name === me)).join('') : '<li><span></span><span class="muted">No player houses in this town yet.</span><span></span></li>';
+  const houseMe = hs.me && !hs.top.some((r) => r.name === me) ? `<li class="gap"><span></span><span>…</span><span></span></li>${row(hs.me.rank, hs.me.name, `${hs.me.storms - hs.me.hits}/${hs.me.storms} survived`, true)}` : '';
+  const yourRank = st.me ? `You’re <b>#${st.me.rank}</b> of ${st.players} storms` : me ? 'Play today’s storm to get a rank' : 'Sign in to get a rank';
   $('board').innerHTML = `
-    <h2>Funnelburg #${i.day}</h2>
-    <div class="card"><h3>🌪️ Biggest storms</h3><ul class="list">${storms}</ul></div>
-    <div class="card"><h3>🏠 Last houses standing</h3><ul class="list">${houses}</ul></div>
-    <div class="stack"><button class="secondary" type="button" data-act="map">🗺️ Storm map</button><button class="secondary" type="button" data-act="back">Back</button></div>`;
+    <h2>Funnelburg #${b.day}</h2>
+    <p class="muted">${yourRank}${hs.me ? ` · your house is <b>#${hs.me.rank}</b> of ${hs.houses}` : ''}</p>
+    <div class="card"><h3>🌪️ Biggest storms</h3><ul class="list">${stormRows}${stormMe}</ul></div>
+    <div class="card"><h3>🏠 Last houses standing</h3><ul class="list">${houseRows}${houseMe}</ul></div>
+    <div class="stack"><button class="secondary" type="button" data-act="back">Back</button></div>`;
   show('board');
+};
+const openBoard = async () => {
+  const i = init;
+  if (!i) return;
+  const ticket = nextView();
+  renderBoard(i.board);
+  try {
+    const b = await api.board();
+    i.board = b;
+    if (ticket === view) renderBoard(b);
+  } catch {
+    /* keep the last known board */
+  }
 };
 
 // ---------- storm ----------
@@ -139,12 +200,6 @@ const tierUp = (name: string) => {
 };
 
 let lastSec = -1;
-/**
- * Every screen change bumps this. Async panel loads compare it before touching the 3D scene,
- * so a late response from a panel the player already closed can't hijack a running storm.
- */
-let view = 0;
-const nextView = () => ++view;
 
 const runStorm = async (ranked: boolean) => {
   nextView();
@@ -196,6 +251,22 @@ const runStorm = async (ranked: boolean) => {
   });
 };
 
+type Local = { pct: number; tier: string; victims: string[] };
+const localResult = (seq: string[]): Local | null => {
+  const l = scoreStorm(town, seq);
+  return l ? { pct: l.pct, tier: l.tier, victims: town.filter((t) => t.owner && l.swallowed.has(t.id)).map((t) => t.owner!.o) } : null;
+};
+
+/** Saves a ranked storm and refreshes the town's leaderboards. */
+const saveStorm = async (run: StormRequest) => {
+  const r = await api.storm(run);
+  if (init) {
+    init.played = r;
+    api.board().then((b) => init && (init.board = b)).catch(() => undefined);
+  }
+  return r;
+};
+
 const finishStorm = async (ranked: boolean, seq: string[], track: number[], times: number[]) => {
   setWind(0);
   endSound();
@@ -203,42 +274,58 @@ const finishStorm = async (ranked: boolean, seq: string[], track: number[], time
   hud.banner.hidden = true;
   $('coach').hidden = true;
   world.idle();
-  const local = scoreStorm(town, seq);
-  let result: StormResult | null = null;
-  let error = '';
-  if (ranked) {
-    try {
-      result = await api.storm({ seq, times, track });
-      if (init) init.played = result;
-    } catch (e) {
-      error = e instanceof ApiError ? e.message : 'Could not save your storm.';
-    }
+  const local = localResult(seq);
+  const run: StormRequest = { seq, times, track };
+  if (!ranked) return renderEnd('practice', null, local, '');
+  if (!init?.username) {
+    // Logged out: keep the storm so it can be saved right after signing in with Reddit.
+    store.set('fb-pending', JSON.stringify({ day: init?.day ?? 0, at: Date.now(), run } satisfies Pending));
+    return renderEnd('trial', null, local, '');
   }
-  renderEnd(ranked, result, local ? { pct: local.pct, tier: local.tier, victims: town.filter((t) => t.owner && local.swallowed.has(t.id)).map((t) => t.owner!.o) } : null, error);
+  try {
+    renderEnd('ranked', await saveStorm(run), local, '');
+  } catch (e) {
+    renderEnd('ranked', null, local, e instanceof ApiError ? e.message : 'Could not save your storm.');
+  }
 };
 
-const renderEnd = (ranked: boolean, r: StormResult | null, local: { pct: number; tier: string; victims: string[] } | null, error: string) => {
+/** The Storm Report: one card with the result, and building tomorrow's house as the next step. */
+const renderEnd = (kind: 'ranked' | 'trial' | 'practice', r: StormResult | null, local: Local | null, error: string) => {
   const i = init;
   if (!i) return;
   const tier = r?.tier ?? local?.tier ?? 'Dust devil';
   const pct = r?.pct ?? local?.pct ?? 0;
   const victims = (r?.victims ?? local?.victims ?? []).filter((v) => v !== i.username);
-  const victimsHtml = victims.length
-    ? `<div class="card">🏚️ You flattened ${victims.length} ${victims.length === 1 ? 'redditor’s house' : 'redditors’ houses'}: ${victims.slice(0, 6).map((v) => `u/${esc(v)}`).join(', ')}${victims.length > 6 ? '…' : ''}</div>`
-    : '';
-  const canShare = ranked && r;
+  const label = kind === 'ranked' ? 'Storm Report' : kind === 'trial' ? 'Your first storm' : 'Practice storm';
+  let primary: string, note = '';
+  if (kind === 'trial') {
+    primary = `<button class="primary" type="button" data-act="login">🔐 Sign in with Reddit to save it</button>`;
+    note = `<p class="muted center">Saving uses your Reddit username, puts you on today’s board and lets you build a house.</p>`;
+  } else if (!i.username) primary = `<button class="primary" type="button" data-act="login">🔐 Sign in to play ranked and build</button>`;
+  else if (!i.houseTomorrow) primary = `<button class="primary" type="button" data-act="build">🏗️ Build tomorrow’s house</button>`;
+  else primary = `<button class="primary" type="button" data-act="build">🏠 See your house</button>`;
+  const canShare = kind === 'ranked' && r;
   $('end').innerHTML = `
-    <div class="result-head">
-      <div><div class="muted">${ranked ? 'Ranked storm' : 'Practice storm'}</div><div class="big-tier">${esc(tier)}</div></div>
-      <div class="num"><b>${pct}%</b><span class="muted">flattened</span>${r ? `<b>#${r.rank}</b><span class="muted">of ${r.players} today</span>` : ''}</div>
+    <div class="muted">${label}</div>
+    <div class="scorecard">
+      <div><div class="big-tier">${esc(tier)}</div><span class="muted">storm</span></div>
+      <div><b>${pct}%</b><span class="muted">flattened</span></div>
+      <div>${r ? `<b>#${r.rank}</b><span class="muted">of ${r.players} today</span>` : `<b>–</b><span class="muted">${kind === 'trial' ? 'sign in to rank' : 'not ranked'}</span>`}</div>
     </div>
     ${r && r.streak > 1 ? `<div class="stat-row"><span class="pill hot">🔥 ${r.streak}-day streak</span></div>` : ''}
-    ${victimsHtml}
+    ${victims.length ? `<p class="muted">🏚️ Flattened ${victims.length} ${victims.length === 1 ? 'house' : 'houses'}: ${victims.slice(0, 4).map((v) => `u/${esc(v)}`).join(', ')}${victims.length > 4 ? '…' : ''}</p>` : ''}
     ${error ? `<div class="card">⚠️ ${esc(error)}</div>` : ''}
-    ${canShare ? `<div class="card"><h3>Post to storm reports</h3><textarea id="note" maxlength="140" placeholder="Your strategy, or a word for the houses you flattened (optional)"></textarea><div class="stack" style="margin-top:8px"><button class="primary" type="button" data-act="share">💬 Post my storm report</button></div></div>` : ''}
     <div class="stack">
-      <div class="two"><button class="secondary" type="button" data-act="build">${i.houseTomorrow ? '✓ House built' : '🏗️ Build tomorrow’s house'}</button><button class="secondary" type="button" data-act="practice">🌪️ Practice again</button></div>
+      ${primary}
+      ${note}
+      <div class="two">${canShare ? `<button class="secondary" type="button" data-act="share-open">💬 Share</button>` : `<button class="secondary" type="button" data-act="board">🏆 Leaderboards</button>`}<button class="secondary" type="button" data-act="practice">🌪️ Practice</button></div>
       <div class="two"><button class="secondary" type="button" data-act="map">🗺️ Storm map</button><button class="secondary" type="button" data-act="home">Back to town</button></div>
+    </div>
+    <div class="card share" id="sharebox" hidden>
+      <h3>Share to Storm Reports</h3>
+      <p class="muted">Posts a short result as your reply under today’s pinned comment.</p>
+      <textarea id="note" maxlength="200" placeholder="Where did you build, and did that corner actually hold up?"></textarea>
+      <div class="stack" style="margin-top:8px"><button class="primary" type="button" data-act="share">💬 Post my report</button></div>
     </div>`;
   show('end');
 };
@@ -259,12 +346,18 @@ const openBuild = async () => {
   const i = init;
   if (!i) return;
   const ticket = nextView();
-  if (!i.username) return say('Log in to Reddit to build a house.');
+  if (!i.username) {
+    showLoginPrompt();
+    return;
+  }
   show(null);
   $('build').hidden = false;
   $('build-hint').textContent = 'Loading tomorrow’s town…';
   pickedPlot = null;
-  $<HTMLButtonElement>('build-go').disabled = true;
+  const go = $<HTMLButtonElement>('build-go');
+  go.disabled = true;
+  go.textContent = 'Build here';
+  delete go.dataset.done;
   renderPickers();
   try {
     const t = await api.tomorrow();
@@ -273,10 +366,8 @@ const openBuild = async () => {
     const things = buildTown(t.day, t.taken);
     if (t.mine) {
       world.build(things, [], stormStart(t.day), () => undefined);
-      $('build-hint').textContent = `Your house is ready for Funnelburg #${t.day}. Tomorrow’s storm forms in the ${corner}. Good luck!`;
-      $('styles').innerHTML = '';
-      $('colors').innerHTML = '';
-      $('build-go').hidden = true;
+      const mine = PLOT_BY_ID.get(t.mine);
+      builtView(mine ? `in the ${quarterOf(mine.x, mine.z)}` : '', corner);
       return;
     }
     $('build-go').hidden = false;
@@ -290,6 +381,26 @@ const openBuild = async () => {
   } catch {
     $('build-hint').textContent = 'Could not load tomorrow’s town. Try again in a moment.';
   }
+};
+
+/** After placing: show the house and a live countdown to the next town. */
+let countdown = 0;
+const builtView = (where: string, corner: string, fresh = false) => {
+  const i = init;
+  if (!i) return;
+  $('styles').innerHTML = '';
+  $('colors').innerHTML = '';
+  const go = $<HTMLButtonElement>('build-go');
+  go.hidden = false;
+  go.disabled = false;
+  go.textContent = 'Done';
+  go.dataset.done = '1';
+  const tick = () => {
+    $('build-hint').innerHTML = `${fresh ? '🏠 <b>Built!</b>' : '🏠 <b>Your house is ready.</b>'} It stands ${esc(where)} of tomorrow’s town, and the storm forms in the ${esc(corner)}. <b>Next town in ${fmtLeft(i.nextTownAt - Date.now())}.</b>`;
+  };
+  tick();
+  clearInterval(countdown);
+  countdown = window.setInterval(() => ($('build').hidden ? clearInterval(countdown) : tick()), 20_000);
 };
 
 // ---------- storm map ----------
@@ -348,6 +459,7 @@ $('build').addEventListener('click', (e) => {
 });
 $('build-close').addEventListener('click', closeBuild);
 $('build-go').addEventListener('click', async () => {
+  if ($('build-go').dataset.done) return closeBuild();
   if (!pickedPlot) return;
   const btn = $<HTMLButtonElement>('build-go');
   btn.disabled = true;
@@ -356,10 +468,8 @@ $('build-go').addEventListener('click', async () => {
     say(r.message);
     if (r.ok && init) {
       init.houseTomorrow = pickedPlot;
-      $('build-hint').textContent = `🏠 Built! Come back tomorrow to see if it survives the storm.`;
-      $('styles').innerHTML = '';
-      $('colors').innerHTML = '';
-      btn.hidden = true;
+      const plot = PLOT_BY_ID.get(pickedPlot);
+      builtView(plot ? `in the ${quarterOf(plot.x, plot.z)}` : '', stormStart(init.current + 1).name, true);
     } else {
       btn.disabled = false;
       void openBuild();
@@ -376,13 +486,22 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   unlockAudio();
   const act = b.dataset.act;
-  if (act !== 'build' && act !== 'map' && act !== 'share') nextView();
+  if (!['build', 'map', 'board', 'share', 'share-open', 'login'].includes(act ?? '')) nextView();
   if (act === 'ranked') void runStorm(true);
   else if (act === 'practice') void runStorm(false);
   else if (act === 'build') void openBuild();
-  else if (act === 'board') renderBoard();
+  else if (act === 'board') void openBoard();
   else if (act === 'map') void openMap();
-  else if (act === 'back' || act === 'home') {
+  else if (act === 'login') showLoginPrompt();
+  else if (act === 'today' && init?.todayUrl) navigateTo(init.todayUrl);
+  else if (act === 'share-open') {
+    const box = $('sharebox');
+    box.hidden = !box.hidden;
+    if (!box.hidden) {
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      document.querySelector<HTMLTextAreaElement>('#note')?.focus();
+    }
+  } else if (act === 'back' || act === 'home') {
     if (init) world.showTown(buildTown(init.day, init.plots));
     world.demo();
     renderIntro();
@@ -392,7 +511,7 @@ document.addEventListener('click', async (e) => {
     try {
       const r = await api.share(note);
       say(r.message);
-      b.textContent = '✓ Posted';
+      b.textContent = '✓ Posted to Storm Reports';
     } catch (err) {
       say(err instanceof ApiError ? err.message : 'Could not post. Try again.');
       b.disabled = false;
@@ -401,13 +520,40 @@ document.addEventListener('click', async (e) => {
 });
 
 // ---------- boot ----------
+/** Set by the feed card so a tap there drops the player straight into a storm. */
+const takeAutoplay = () => {
+  const v = store.get('fb-autoplay');
+  store.set('fb-autoplay', null);
+  return v !== null && Date.now() - Number(v) < 60_000;
+};
+
 const boot = async () => {
   try {
     init = await api.init();
-    world.setUser(init.username);
-    town = buildTown(init.day, init.plots);
+    const i = init;
+    world.setUser(i.username);
+    town = buildTown(i.day, i.plots);
     world.showTown(town);
     world.demo();
+    const autoplay = takeAutoplay();
+    // Just signed in after a logged-out storm: save it under the Reddit username now.
+    const pending = loadPending(i.day);
+    if (i.username && !i.played && pending && i.canSaveTrial) {
+      store.set('fb-pending', null);
+      const local = localResult(pending.run.seq);
+      try {
+        renderEnd('ranked', await saveStorm(pending.run), local, '');
+        say('Your storm is saved!');
+      } catch (err) {
+        renderIntro();
+        say(err instanceof ApiError ? err.message : 'Could not save that storm. Play today’s storm instead!');
+      }
+      return;
+    }
+    if (autoplay && !i.played && i.day === i.current) {
+      void runStorm(true);
+      return;
+    }
     renderIntro();
   } catch (e) {
     $('loading').innerHTML = `<h1>Funnelburg</h1><p class="muted">${esc(e instanceof Error ? e.message : 'Could not load the town.')}</p><div class="stack"><button class="primary" type="button" id="retry">Try again</button></div>`;

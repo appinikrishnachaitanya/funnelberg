@@ -358,3 +358,6 @@ export const verifyStorm = (town: Thing[], start: Corner, run: StormRun) => {
   const all = totalPoints(town);
   return { ok: true as const, score: total, pct: all ? Math.round((total / all) * 100) : 0, tier: tierFor(powerFor(total)).name, swallowed: seen, route: X.flatMap((x, i) => (i % 2 ? [] : [Math.round(x), Math.round(Z[i]!)])) };
 };
+
+/** Which quarter of town a point is in (matches CORNERS names). */
+export const quarterOf = (x: number, z: number) => CORNERS[z < 0 ? (x < 0 ? 0 : 1) : x < 0 ? 3 : 2]!.name;

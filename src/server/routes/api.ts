@@ -7,6 +7,7 @@ import {
   STORM_SECONDS,
   WALL_COLORS,
   buildTown,
+  quarterOf,
   stormStart,
   verifyStorm,
   pathCells,
@@ -16,6 +17,7 @@ import type {
   BuildRequest,
   BuildResponse,
   ErrorResponse,
+  BoardResponse,
   InitResponse,
   MapResponse,
   ShareResponse,
@@ -32,7 +34,9 @@ import {
   getHeat,
   getPath,
   getDayForPost,
-  getLeaderboard,
+  getHouseBoard,
+  getPostForDay,
+  getStormBoard,
   getMyHouse,
   getOwnerPlot,
   getPinned,
@@ -40,7 +44,6 @@ import {
   getPlots,
   getStorms,
   getStreak,
-  getSurvivors,
   recordStorm,
 } from '../core/store';
 
@@ -65,23 +68,43 @@ const postDay = async () => {
 
 const username = async () => (await reddit.getCurrentUsername()) ?? null;
 
+/** Logged-out visitors are timed by their Reddit visitor id until they sign in. */
+const visitorKey = () => (context.loid ? `anon:${context.loid}` : null);
+
+/** Next town: the scheduler posts at 00:02 UTC. */
+const nextTownAt = (now = Date.now()) => {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 2);
+};
+
+const permalink = (postId: string) => `https://www.reddit.com/r/${context.subredditName}/comments/${postId.replace(/^t3_/, '')}`;
+
+const board = async (day: number, name: string | null): Promise<BoardResponse> => {
+  const [storms, houses] = await Promise.all([getStormBoard(day, name), getHouseBoard(day, name)]);
+  return { type: 'board', day, storms, houses };
+};
+
 api.get('/init', async (c) => {
   try {
     const [day, name] = await Promise.all([postDay(), username()]);
-    const [plots, storms, leaderboard, survivors] = await Promise.all([
+    const current = dayNumber();
+    const [plots, storms, boards, todayPost] = await Promise.all([
       getPlots(day),
       getStorms(day),
-      getLeaderboard(day),
-      getSurvivors(day),
+      board(day, name),
+      day === current ? Promise.resolve(null) : getPostForDay(current),
     ]);
-    const [played, streak, houseToday, houseTomorrow] = name
+    const [played, streak, houseToday, houseReport, houseTomorrow] = name
       ? await Promise.all([
           getPlayed(day, name),
           getStreak(name),
           getMyHouse(day, name),
-          getOwnerPlot(dayNumber() + 1, name),
+          getMyHouse(current, name),
+          getOwnerPlot(current + 1, name),
         ])
-      : [null, 0, null, null];
+      : [null, 0, null, null, null];
+    const visitor = visitorKey();
+    const canSaveTrial = Boolean(name && !played && visitor && (await getStormStart(day, visitor)));
     return c.json<InitResponse>({
       type: 'init',
       day,
@@ -93,8 +116,12 @@ api.get('/init', async (c) => {
       streak,
       houseToday,
       houseTomorrow,
-      leaderboard,
-      survivors,
+      board: boards,
+      current,
+      todayUrl: todayPost ? permalink(todayPost) : null,
+      houseReport,
+      nextTownAt: nextTownAt(),
+      canSaveTrial,
     });
   } catch (err) {
     console.error('init failed', err);
@@ -102,20 +129,26 @@ api.get('/init', async (c) => {
   }
 });
 
+api.get('/board', async (c) => {
+  const [day, name] = await Promise.all([postDay(), username()]);
+  return c.json<BoardResponse>(await board(day, name));
+});
+
 api.post('/start', async (c) => {
-  const name = await username();
-  if (name) {
-    const day = await postDay();
-    // Only the first ranked storm of the day is timed; restarting cannot reset the clock forward.
-    if (!(await getPlayed(day, name))) await markStormStart(day, name, Date.now());
-  }
+  const [name, day] = await Promise.all([username(), postDay()]);
+  const now = Date.now();
+  // Only an unplayed day is timed; restarting cannot reset the clock forward.
+  if (name && !(await getPlayed(day, name))) await markStormStart(day, name, now);
+  // Logged-out visitors can try a storm and save it after signing in with Reddit.
+  const visitor = visitorKey();
+  if (!name && visitor) await markStormStart(day, visitor, now);
   progress(c, 'STARTED');
   return c.json({ type: 'start', ok: true });
 });
 
 api.post('/storm', async (c) => {
   const name = await username();
-  if (!name) return fail(c, 'Log in to record a ranked storm.', 401);
+  if (!name) return fail(c, 'Sign in with Reddit to save this storm.', 401);
   const day = await postDay();
   if (await getPlayed(day, name)) return fail(c, 'You already stormed this town today. Practice runs are unlimited.', 409);
 
@@ -123,7 +156,8 @@ api.post('/storm', async (c) => {
   if (!body || !Array.isArray(body.seq) || !Array.isArray(body.times) || !Array.isArray(body.track)) return fail(c, 'Bad storm data.');
 
   // Timing comes from the server's clock, never the client's.
-  const started = await getStormStart(day, name);
+  const visitor = visitorKey();
+  const started = (await getStormStart(day, name)) ?? (visitor ? await getStormStart(day, visitor) : null);
   if (!started) return fail(c, 'Start a ranked storm before submitting one.');
   const elapsed = Date.now() - started;
   if (elapsed < STORM_SECONDS * 1000 * 0.9) return fail(c, 'That storm ended too early.');
@@ -177,10 +211,14 @@ api.post('/share', async (c) => {
   if (!pinned) return fail(c, 'Storm reports are not open on this post.');
 
   const { note } = await c.req.json<{ note?: string }>().catch(() => ({ note: '' }));
-  const clean = typeof note === 'string' ? note.replace(/\s+/g, ' ').trim().slice(0, 140) : '';
-  const lines = [`🌪️ **${played.tier}** · flattened **${played.pct}%** of Funnelburg #${day} · #${played.rank} of ${played.players}`];
-  if (played.victims.length) lines.push(`🏚️ Took out ${played.victims.length} named ${played.victims.length === 1 ? 'house' : 'houses'}`);
-  if (house) lines.push(`🏠 My house: survived ${house.storms - house.hits} of ${house.storms} storms`);
+  const clean = typeof note === 'string' ? note.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+  const lines = [`🌪️ **${played.tier}** · flattened **${played.pct}%** of Funnelburg #${day}`];
+  if (house) {
+    const plot = PLOT_BY_ID.get(house.plot);
+    const where = plot ? ` in the ${quarterOf(plot.x, plot.z)}` : '';
+    lines.push(house.storms ? `🏠 Built${where}: survived **${house.storms - house.hits} of ${house.storms}** storms` : `🏠 Built${where}: no storms yet`);
+  }
+  if (played.victims.length) lines.push(`🏚️ Flattened ${played.victims.length} named ${played.victims.length === 1 ? 'house' : 'houses'}`);
   if (played.streak > 1) lines.push(`🔥 ${played.streak}-day streak`);
   if (clean) lines.push(`> ${clean}`);
   const text = lines.join('\n\n');

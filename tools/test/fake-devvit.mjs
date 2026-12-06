@@ -15,6 +15,7 @@ export const redis = {
   hIncrBy: async (k, f, n) => { const v = Number(h(k).get(f) ?? 0) + n; h(k).set(f, String(v)); return v; },
   zAdd: async (k, ...ms) => { for (const m of ms) z(k).set(m.member, m.score); return ms.length; },
   zCard: async (k) => z(k).size,
+  zScore: async (k, m) => z(k).get(m),
   zRange: async (k, start, stop, opts = {}) => {
     let rows = [...z(k)].map(([member, score]) => ({ member, score })).sort((a, b) => a.score - b.score);
     if (opts.by === 'score') {

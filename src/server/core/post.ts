@@ -24,8 +24,9 @@ const ensurePinned = async (day: number, postId: string) => {
       runAs: 'APP',
       text:
         `🌪️ **Storm reports for Funnelburg #${day}**\n\n` +
-        `Reply here with how your storm went, or how your house held up. ` +
-        `Which corner did you hide in? Who flattened you?\n\n` +
+        `**Where did you build, and did that corner actually hold up?**\n\n` +
+        `Share your storm from the game (it posts here as a reply), or just tell us how your house fared. ` +
+        `The storm map in the game shows where everyone's storms went today.\n\n` +
         `Tip for builders: tomorrow's storm forms in the **${tomorrow}**.`,
     });
     // Save first: sharing works even if pinning the comment fails.

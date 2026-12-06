@@ -239,3 +239,77 @@ test('storm map: the verified route adds to shared heat, and the player sees the
   assert.equal(m.json.heat[String(game.heatCell(start.x, start.z))], 1, 'the start cell, once');
   assert.notEqual(game.calmestCorner(m.json.heat), start.name, 'the busy corner is not the calmest');
 });
+
+test('leaderboards: live ranks with shared ties, and your rank outside the top 10', async () => {
+  const d = today + 60;
+  setDay(d);
+  // 12 players with real storms of different lengths; two of them identical (a tie).
+  const lengths = [60, 60, 58, 56, 54, 52, 50, 48, 46, 44, 42, 40];
+  for (let n = 0; n < lengths.length; n++) {
+    const run = await runFor(d, { seconds: lengths[n] });
+    const pad = structuredClone(run);
+    const lastT = pad.track[pad.track.length - 3];
+    for (let t = lastT + 250; t <= 60_000; t += 250) pad.track.push(t, pad.track[pad.track.length - 2], pad.track[pad.track.length - 1]);
+    const r = await play(`p${String(n).padStart(2, '0')}`, pad);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+  }
+  const b = (await req('board', undefined, 'p11')).json;
+  assert.equal(b.storms.players, 12);
+  assert.equal(b.storms.top.length, 10);
+  assert.equal(b.storms.top[0].rank, 1);
+  assert.equal(b.storms.top[1].rank, 1, 'p00 and p01 played identical storms and share #1');
+  assert.equal(b.storms.top[2].rank, 3, 'the next rank skips the tie');
+  assert.ok(b.storms.me, 'p11 is outside the top 10 but still sees their rank');
+  assert.ok(b.storms.me.rank > 10);
+  assert.ok(!b.storms.top.some((r) => r.name === 'p11'));
+});
+
+test('logged out: a storm timed by visitor id is saved under the Reddit name after signing in', async () => {
+  const d = today + 70;
+  setDay(d);
+  context.loid = 't2_visitor123';
+  const run = await runFor(d);
+  // Logged out: the storm is timed, but saving needs a Reddit account.
+  state.user = undefined;
+  await req('start', {});
+  clock += 61_000;
+  const anon = await req('storm', run);
+  assert.equal(anon.status, 401);
+  // Signs in on the same device: init offers to save, and the storm counts.
+  const init = await req('init', undefined, 'newcomer');
+  assert.equal(init.json.canSaveTrial, true);
+  const saved = await req('storm', run, 'newcomer');
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  assert.equal((await req('init', undefined, 'newcomer')).json.canSaveTrial, false);
+  context.loid = undefined;
+});
+
+test('return visit: House Report for today’s town, and older posts link to today', async () => {
+  setDay(today);
+  const t = await req('init', undefined, 'alice');
+  assert.equal(t.json.current, today);
+  assert.equal(t.json.todayUrl, null, 'today’s post needs no link');
+  assert.ok(t.json.nextTownAt > Date.now());
+  setDay(today - 3);
+  const o = await req('init', undefined, 'alice');
+  assert.equal(o.json.day, today - 3);
+  assert.match(o.json.todayUrl, /\/comments\//, 'an older post links to today’s town');
+  // alice built for tomorrow earlier; on tomorrow's post the report is her house in that town.
+  setDay(today + 1);
+  const r = (await req('init', undefined, 'alice')).json;
+  assert.ok(r.houseToday);
+});
+
+test('discussion: the pinned prompt asks where you built, and shares say which corner', async () => {
+  const pinned = state.comments[0];
+  assert.match(pinned.text, /Where did you build, and did that corner actually hold up\?/);
+  await createDailyPost(today + 1);
+  setDay(today + 1);
+  await req('share', { note: 'Hid behind the barn' }, 'dave');
+  const c = state.comments.at(-1);
+  assert.match(c.text, /F\d|Dust devil/);
+  assert.match(c.text, /Hid behind the barn/);
+  setDay(today + 1);
+  await req('share', {}, 'alice');
+  assert.match(state.comments.at(-1).text, /Built in the (north|south)-(east|west)/);
+});
